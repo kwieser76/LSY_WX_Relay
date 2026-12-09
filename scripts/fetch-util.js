@@ -19,19 +19,25 @@ const path = require('path');
 const ROOT = path.resolve(__dirname, '..');
 // The relay's declared identity (several government hosts refuse a bare or absent UA).
 const UA = 'LSY-WX-Relay/1.0 (+https://github.com/kwieser76/LSY_WX_Relay)';
+// No contact address in this relay copy: the User-Agent carries the repository link.
+const CONTACT = '';
+function warnNoContact() {}
+function declaredUA() { return UA; }
+const SENT_UA = UA;
 
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 
 async function getText(url, opts) {
   const o = Object.assign({ accept: '*/*', timeoutMs: 25000, retries: 1, method: 'GET', body: null, headers: {} }, opts || {});
   let lastErr = null, lastStatus = null, lastRetryAfter = null;
+  warnNoContact();
   for (let attempt = 0; attempt <= o.retries; attempt++) {
     if (attempt) await sleep(2000 * attempt);
     const ac = new AbortController();
     const t = setTimeout(() => ac.abort(), o.timeoutMs);
     try {
       const res = await fetch(url, { method: o.method, body: o.body, signal: ac.signal, redirect: 'follow',
-        headers: Object.assign({ 'User-Agent': UA, Accept: o.accept }, o.headers) });
+        headers: Object.assign({ 'User-Agent': SENT_UA, Accept: o.accept }, o.headers) });
       if (!res.ok) {
         lastErr = 'HTTP ' + res.status;
         lastStatus = res.status;
@@ -135,5 +141,5 @@ async function main(name, dir, fetchFn, digestFn) {
   console.log(name + ': → ' + writeSnapshot(dir, c.week, snap));
 }
 
-module.exports = { ROOT, UA, sleep, getText, getJSON, addDays, isoWeekOf, today, inRange, cli,
+module.exports = { ROOT, UA: SENT_UA, declaredUA, warnNoContact, hasContact: !!CONTACT, sleep, getText, getJSON, addDays, isoWeekOf, today, inRange, cli,
                    readSnapshot, writeSnapshot, readConfig, main, MAX_SECONDS };
