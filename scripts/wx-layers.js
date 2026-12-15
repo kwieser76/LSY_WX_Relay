@@ -65,6 +65,8 @@ const LAYERS = {
   'wxoutlook': { producer: 'fetch-wxoutlook.js fetchWxOutlook', version: 1, privacy: 'public', window: null, relay: ['wxoutlook'], profile: { stepsH: 12, lastStepH: 168 } },
   'gefscat': { producer: 'fetch-gefs-cat.js fetchGefsCat', version: 1, privacy: 'public', window: null, relay: ['gefscat'], profile: {} },
   'dust': { producer: 'fetch-dust.js fetchDust', version: 1, privacy: 'public', window: null, relay: ['dust'], profile: {} },
+  'smoke': { producer: 'fetch-smoke.js fetchSmoke', version: 1, privacy: 'public', window: 'week', relay: null, profile: {} },
+  'spacewx': { producer: 'fetch-spacewx.js fetchSpaceWx', version: 1, privacy: 'public', window: 'week', relay: null, profile: {} },
 };
 
 // JSON with sorted keys, so the hash does not depend on the order a module happened to build an object in.

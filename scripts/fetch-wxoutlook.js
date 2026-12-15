@@ -369,10 +369,12 @@ function nearestIndex(g, lat, lon) {
   return j * g.ni + i;
 }
 function valueAt(g, lat, lon) { const k = g ? nearestIndex(g, lat, lon) : -1; return k < 0 ? null : (isNaN(g.values[k]) ? null : g.values[k]); }
+// A region that runs east past 180E (the world sheet ends at 187E) also takes the points west of 180W, as lon + 360.
 function eachInRegion(g, r, fn) {
+  const over = r.e > 180;
   for (let j = 0; j < g.nj; j++) {
     const lat = gLat(g, j); if (lat < r.s || lat > r.n) continue;
-    for (let i = 0; i < g.ni; i++) { const lon = gLon(g, i); if (lon >= r.w && lon <= r.e) fn(j * g.ni + i, lat, lon); }
+    for (let i = 0; i < g.ni; i++) { const lon = gLon(g, i); if (lon >= r.w && lon <= r.e) fn(j * g.ni + i, lat, lon); else if (over && lon + 360 >= r.w && lon + 360 <= r.e) fn(j * g.ni + i, lat, lon + 360); }
   }
 }
 
