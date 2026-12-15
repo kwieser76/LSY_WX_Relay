@@ -44,6 +44,11 @@ const GRID = { res: 0.5, lat0: 3, lon0: 14, nlat: 88, nlon: 136 };              
 // it as well, because the box's south-west corner holds the Bodélé depression, the Sahara's strongest dust source.
 const CORE = { s: 12, n: 42, w: 28, e: 62 };
 const EXTRA = { atl: { res: 0.5, lat0: 25, lon0: -80, nlat: 100, nlon: 240 }, na: { res: 0.5, lat0: 13, lon0: -170, nlat: 118, nlon: 240 } };
+// The world overview (14 Dec 2026): the same global field once more on a 1° grid, 58S–74N from 170W eastwards round the globe
+// (Sahara, Arabia, the Asian dust belt, Australia). useWorld(false) leaves it out for a whole process (the public relay).
+const WORLD_GRID = { res: 1, lat0: -58, lon0: -170, nlat: 132, nlon: 360 };
+EXTRA.world = WORLD_GRID;
+function useWorld(on) { if (on) EXTRA.world = WORLD_GRID; else delete EXTRA.world; return !!EXTRA.world; }
 // AOD class edges: 0 < 0.25 · 1 light 0.25–0.5 · 2 moderate 0.5–1 · 3 heavy 1–2 · 4 very heavy ≥ 2
 const EDGES = [0.25, 0.5, 1, 2];
 const CLASSES = [{ v: 0, label: 'none or trace', max: 0.25 }, { v: 1, label: 'light dust haze', min: 0.25, max: 0.5 },
@@ -94,7 +99,8 @@ function boxMax(at, g) {
   const v = new Float32Array(g.nlat * g.nlon).fill(NaN);
   for (let j = 0; j < g.nlat; j++) for (let i = 0; i < g.nlon; i++) {
     let m = NaN;
-    for (const dy of [0, 0.25]) for (const dx of [0, 0.25]) { const x = at(g.lat0 + j * g.res + dy, g.lon0 + i * g.res + dx); if (x != null && !(x <= m)) m = x; }
+    const offs = g.res > 0.5 ? [0, 0.5] : [0, 0.25];   // the 1° world grid samples every second 0.25° point
+    for (const dy of offs) for (const dx of offs) { const x = at(g.lat0 + j * g.res + dy, g.lon0 + i * g.res + dx); if (x != null && !(x <= m)) m = x; }
     v[j * g.nlon + i] = m;
   }
   return v;
@@ -217,5 +223,5 @@ function digest(s) {
   return L.join('\n');
 }
 
-module.exports = { HOST, fileUrl, GRID, CORE, EXTRA, EDGES, CLASSES, HUBS, classOf, rleEncode, dustCycles, dustSteps, pickDust, boxMax, reduceDays, nearHub, fetchDust, digest };
+module.exports = { HOST, fileUrl, GRID, CORE, EXTRA, WORLD_GRID, useWorld, EDGES, CLASSES, HUBS, classOf, rleEncode, dustCycles, dustSteps, pickDust, boxMax, reduceDays, nearHub, fetchDust, digest };
 if (require.main === module) U.main('fetch-dust', 'dust', fetchDust, digest);

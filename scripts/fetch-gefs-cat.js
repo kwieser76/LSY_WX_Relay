@@ -378,5 +378,6 @@ module.exports = { LABEL, ATTRIBUTION, DISCLAIMER, BUCKET, HOST, MEMBERS, LEVELS
                    agreement, isStop, areaLine, digest, fetchGefsCat };
 if (require.main === module) {
   const c = U.cli(process.argv);
+  SM.useWorld(true);   // the weekly run also fills the world frame (off for tests, the relay and the golden files)
   U.main(NAME, DIR, fetchGefsCat, digest).then(() => { if (!c.has('--print-digest') && c.week) rewriteCompact(c.week); });
 }

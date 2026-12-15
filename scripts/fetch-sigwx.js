@@ -381,6 +381,7 @@ function buildChart(slice, files) {
   AREA_IDS.forEach(id => { score[id] = scoreArea(raw, BOXES[id]); });
   const r0 = runMs(slice.runDate, slice.hour);
   const day = { date: slice.date, run: stamp(r0), valid: stamp(r0 + slice.lead * 3600000), lead: slice.lead, features, counts, score };
+  if (WORLD_ON) { day.world = []; raw.forEach(rf => clipWorld(rf).forEach(f => day.world.push(f))); }
   if (missing.length) day.missing = missing;
   if (duplicates) day.duplicates = duplicates;
   return day;
@@ -432,6 +433,35 @@ const overPlace = (lat, lon) => { const n = placeOf(lat, lon); return /^(off|nea
 const flRange = f => f.base != null && f.top != null ? 'FL' + pad3(f.base) + '–' + pad3(f.top) : f.top != null ? 'up to FL' + pad3(f.top) : '';
 function pad3(n) { return String(n).padStart(3, '0'); }
 // Area of an output polygon (coords [lat, lon]) in km².
+// The world overview (14 Dec 2026, stage 1): every feature once more, cut to the sheet 58S–74N from 170W eastwards round the
+// globe (a feature over the cut becomes two pieces) and simplified more coarsely (the sheet shows about 0.3° per px). Kept
+// apart from the regional features (day.world), so the regional maps, their scores and their counts stay as they were.
+// useWorld(false) leaves it out for a whole process (the public relay, until its file is split by area).
+const WORLD_BOX = { latS: -58, latN: 74, lonW: -170, lonE: 190 }, WORLD_SIMPLIFY_DEG = 0.4;
+let WORLD_ON = true;
+function useWorld(on) { WORLD_ON = !!on; return WORLD_ON; }
+function clipWorld(rf) {
+  const out = [], IN = ['world'];
+  [-360, 0, 360].forEach(s => {
+    const p = shiftPts(rf.pts, s);
+    if (rf.geom === 'point') { if (inBox(p[0], WORLD_BOX) && p[0][0] < WORLD_BOX.lonE) out.push(outFeature(rf, toOut(p), IN)); return; }
+    if (rf.geom === 'polygon') {
+      const c = clipPolygon(p, WORLD_BOX);
+      if (c.length < 3) return;
+      const pts = toOut(simplify(c.concat([c[0]]), WORLD_SIMPLIFY_DEG), true);
+      if (pts.length >= 3) out.push(outFeature(rf, pts, IN));
+      return;
+    }
+    clipLine(p, WORLD_BOX).forEach(part => {
+      const pts = toOut(simplify(part, WORLD_SIMPLIFY_DEG));
+      if (pts.length < 2) return;
+      let jp = null;
+      if (rf.jet) { const js = rf.jet.map(q => [q[0] + s, q[1], q[2], q[3]]); jp = js.filter(q => inBox(q, WORLD_BOX) && part.some(v => Math.abs(v[0] - q[0]) + Math.abs(v[1] - q[1]) < 0.5)); }
+      out.push(outFeature(rf, pts, IN, jp));
+    });
+  });
+  return out;
+}
 const featArea = f => ringAreaKm2(f.geom.coords.map(c => [c[1], c[0]]));
 const featPlace = f => { const c = centroid(f.geom.coords); return overPlace(c[0], c[1]); };
 // The map area a feature is told under: the box that holds its representative point (a jet's fastest
@@ -702,7 +732,7 @@ function rewriteCompact(week) {
 
 module.exports = { BASE, TYPES, BOXES, AREA_IDS, PLACES, PAGES, LABEL, ATTRIBUTION, DISCLAIMER, ISSUER,
                    fileUrl, pastCandidates, aheadRuns, aheadSlices, normalise, clipPolygon, clipLine, simplify, toOut, ringAreaKm2, areaInBox,
-                   parseLayer, touchedAreas, clipFeature, scoreArea, worstOf, buildChart, placeOf, homeArea, chartLine, digest, fetchSigwx,
+                   parseLayer, touchedAreas, clipFeature, clipWorld, useWorld, WORLD_BOX, scoreArea, worstOf, buildChart, placeOf, homeArea, chartLine, digest, fetchSigwx,
                    readObsCache, fetchSigwxObserved };
 if (require.main === module) {
   const c = U.cli(process.argv);

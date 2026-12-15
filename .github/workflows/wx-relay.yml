@@ -3,7 +3,7 @@
 # the repository does not grow):
 #   https://raw.githubusercontent.com/<owner>/<repo>/data/latest.json
 # The same commit carries cache/lightning-<week>.json and cache/mrms-<week>.json (the hours of lightning and
-# radar data already read this week) and cache/gfs.json, cache/faa.json, cache/sigwx.json and cache/contrails.json
+# radar data already read this week) and cache/gfs.json, cache/faa.json, cache/sigwx.json, cache/surface.json and cache/contrails.json
 # (the GFS analyses, the FAA advisory pages, the SIGWX charts and the contrail classes of the last days already read),
 # so the next run downloads only what is new. The run restores them from the data branch first; a missing or broken
 # cache only means starting fresh, and a new week's run publishes no cache of the old week (the per-day caches keep
@@ -77,7 +77,7 @@ jobs:
     runs-on: ubuntu-latest
     # 60, not 40 (2026-10-12): the This-week parts (since.nat/gfs/faa) raised the worst case to ~38 min; a public repo
     # pays nothing for minutes, and a run killed at the limit publishes nothing at all. With since.sigwx (2026-10-13) and
-    # the contrails parts (2026-10-21) relay.js's own whole-run limit is 2735 s (45.6 min), still under this timeout.
+    # the contrails parts (2026-10-21) relay.js's own whole-run limit is 2885 s (48.1 min, with since.surface of 2026-12-15), still under this timeout.
     timeout-minutes: 60
     steps:
       - name: Check out main

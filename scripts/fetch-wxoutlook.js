@@ -80,7 +80,10 @@ const NOMADS_TIMEOUT_MS = 20000, TEXT_TIMEOUT_MS = 15000;
 // One box for every map frame (union of JET_GRID and AREA_JET_GRID below): 4–75N 170W–82E, the same box as the GFS
 // analyses of fetch-wxreview.js. Until 2026-10-20 the top was 72N, so the forecast jet and convective grids of the
 // Europe/NAT frame ended at 71N while the analyses reached 75N (ADR-001, "Forecast grid ends at 71N").
-const GFS_BOX = { top: 75, bottom: 4, left: -170, right: 82 };
+// 14 Dec 2026 (the world overview, stage 1): the box is the whole band 57S–75N, all longitudes; the regional frames are
+// cut from the same fields as before. About 2.7 times the bytes per step.
+const GFS_BOX_REGIONAL = { top: 75, bottom: 4, left: -170, right: 82 }, GFS_BOX_WORLD = { top: 75, bottom: -57, left: -180, right: 180 };
+const GFS_BOX = Object.assign({}, GFS_BOX_WORLD);
 const GFS_VARS = ['UGRD', 'VGRD', 'CAPE', 'CPRAT', 'GUST', 'CSNOW', 'VIS', 'TMAX'];
 // 300 and 200 hPa only for the jet map's level choice (UGRD/VGRD are the only fields asked for that exist
 // there); 250 hPa stays next to 'surface' and carries everything else. 2 m only for TMAX (the hub heat flag).
@@ -122,8 +125,12 @@ const HUBS = [];
 const MAP_AREAS = {
   na: { name: 'North America', s: 13, n: 72, w: -170, e: -50 },
   me: { name: 'Middle East', s: 3, n: 47, w: 14, e: 82 },
+  world: { name: 'World', s: -57, n: 72, w: -180, e: 180 },
 };
-const AREA_JET_GRID = { na: { res: 2, lat0: 14, lon0: -170, latMax: 72, lonMax: -50 }, me: { res: 2, lat0: 4, lon0: 14, latMax: 46, lonMax: 82 } };
+const MAP_AREA_WORLD = MAP_AREAS.world;
+// world (14 Dec 2026): the overview sheet, every third degree from 170W eastwards round the globe to 173W (187E), 57S to 72N
+const AREA_JET_GRID = { na: { res: 2, lat0: 14, lon0: -170, latMax: 72, lonMax: -50 }, me: { res: 2, lat0: 4, lon0: 14, latMax: 46, lonMax: 82 },
+  world: { res: 3, lat0: -57, lon0: -170, latMax: 72, lonMax: 187 } };
 
 const PAGES = {
   gfs: 'https://www.nco.ncep.noaa.gov/pmb/products/gfs/',
@@ -165,13 +172,29 @@ const ECMWF_LABEL = 'model-derived (ECMWF), not an official risk category';
 const ECMWF_ENS = [['10fgg15', 'gust15Pct'], ['10fgg25', 'gust25Pct'], ['tpg20', 'tp20Pct']];   // gust >= 15 / 25 m/s, rain >= 20 mm in 24 h
 const ENS_LIST_PCT = 30;        // hub probabilities are listed in the digest from this value up
 const AGREE = { jetKt: 15, westerlyKt: 10 };
+// Airport surface forecast of the week ahead (14 Dec 2026, backlog G1): ECMWF IFS HRES surface fields at the 0.25° grid
+// point nearest to each hub. Flags: gust from 29 kt (15 m/s, the ensemble's threshold), snowfall from 1 mm of water
+// (about 1 cm of snow), precipitation from 20 mm in the day (the ensemble's threshold), 2 m temperature from 45 °C.
+// ECMWF open data has no visibility and no ceiling: fog stays the coarse GFS hint.
+const SFC_T = { gustKt: 29, snowMm: 1, precipMm: 20, heatC: 45 };
+const SFC_T2_HOURS = [0, 6, 12, 18];
+const SFC_LABEL = 'model-derived (ECMWF), not an official airport forecast';
+const SFC_FIELDS = {
+  gustMaxKt: 'highest 10 m gust of the day, kt: the maximum of the forecast steps of the day (00 to 24 UTC). Each step holds the gust of the hour before it up to +90 h (steps every 3 h, so a short peak between two steps can be missed), of the 3 h before it up to +144 h and of the 6 h before it after that',
+  precipMm: 'total precipitation 00 to 24 UTC, mm of water (rain and melted snow)',
+  snowMm: 'snowfall 00 to 24 UTC, mm of water; 1 mm is about 1 cm of fresh snow',
+  tminC: 'lowest 2 m temperature at 00, 06, 12 and 18 UTC, °C', tmaxC: 'highest 2 m temperature at 00, 06, 12 and 18 UTC, °C' };
+// The gust field of the open data, read from the files on 14 Dec 2026: "10fg" = the hour before the step up to +90 h,
+// "10fg3" = the 3 h before the step from +93 h to +144 h, "10fg" = the 6 h before the step after that.
+const sfcGustHours = st => (st <= 90 ? 1 : st <= 144 ? 3 : 6);
+const SFC_BYTE = { missing: 255, tOffset: 80 };   // relay bytes: kt and mm capped at 254; temperature as °C + 80
 // The wording ECMWF's terms of use ask services built on its data to carry
 // (https://apps.ecmwf.int/datasets/licences/general/), with the modification noted as CC BY requires.
 const ECMWF_ATTRIBUTION = 'Contains ECMWF Open Data (CC BY 4.0): this service is based on data and products of the European Centre for ' +
   'Medium-Range Weather Forecasts (ECMWF), source www.ecmwf.int, licence https://creativecommons.org/licenses/by/4.0/. Values are derived ' +
   '(modified) by the relay. ECMWF does not accept any liability for errors or omissions in the data or for any loss arising from their use.';
 
-const SOURCE_ORDER = ['gfs', 'ecmwf-jet', 'ecmwf-ens', 'ecmwf-conv', 'nhc-storms', 'nhc-two-at', 'nhc-two-ep', 'nhc-two-cp', 'jtwc', 'spc-d1', 'spc-d2', 'spc-d3', 'spc-d48',
+const SOURCE_ORDER = ['gfs', 'ecmwf-jet', 'ecmwf-ens', 'ecmwf-conv', 'ecmwf-sfc', 'nhc-storms', 'nhc-two-at', 'nhc-two-ep', 'nhc-two-cp', 'jtwc', 'spc-d1', 'spc-d2', 'spc-d3', 'spc-d48',
                       'wpc-epd', 'cpc-thr', 'cpc-mrd', 'swpc-3day', 'swpc-scales'];
 
 // ---- small helpers -------------------------------------------------------------------------
@@ -660,7 +683,7 @@ function areaJetLine(jet, what) {
     const m = jetLevelMax(A[a]).reduce((x, y) => (!x || y.kt > x.kt ? y : x), null);
     return m ? MAP_AREAS[a].name + ' ' + m.kt + ' kt ' + m.fl + ' ' + wd(m.date) + ' ' + pos(m.lat, m.lon) : null;
   }).filter(Boolean);
-  return parts.length ? 'JET, NORTH AMERICA / MIDDLE EAST (' + what + '; strongest wind at FL300/340/390 in each map frame): ' + parts.join(' · ') + '.' : null;
+  return parts.length ? 'JET, NORTH AMERICA / MIDDLE EAST' + (parts.some(t => /^World /.test(t)) ? ' / WORLD' : '') + ' (' + what + '; strongest wind at FL300/340/390 in each map frame): ' + parts.join(' · ') + '.' : null;
 }
 // The steps the day grids use: the earliest step of each valid date (as jetLevels chooses), only
 // dates inside `range` { from, to } when given. Only these steps carry the flight-level fields.
@@ -686,7 +709,16 @@ function levelSteps(cycle, steps, range) {
 // 16× the points; atl reaches 75N like the GFS jet grid (71N until 2026-10-20), so GFS and ECMWF grids have one shape.
 // A day is the highest class of that date's steps (GFS: two 12-hourly steps; ECMWF: 18 UTC only).
 const CONV_NODATA = 255;
-const CONV_FRAMES = { atl: Object.assign({}, JET_GRID, { latMax: Math.min(JET_GRID.latMax, GFS_BOX.top) }), na: AREA_JET_GRID.na, me: AREA_JET_GRID.me };
+const CONV_FRAMES = { atl: Object.assign({}, JET_GRID, { latMax: Math.min(JET_GRID.latMax, GFS_BOX.top) }), na: AREA_JET_GRID.na, me: AREA_JET_GRID.me, world: AREA_JET_GRID.world };
+// The world overview can be switched off for a whole process: the public relay runs without it until its file is split by
+// area (size budget), so it keeps the regional GFS box and writes no world grids. Call before fetch-wxreview.js is loaded,
+// which takes its GFS box from the grids here.
+const WORLD_GRID = AREA_JET_GRID.world;
+function useWorld(on) {
+  if (on) { AREA_JET_GRID.world = WORLD_GRID; CONV_FRAMES.world = WORLD_GRID; MAP_AREAS.world = MAP_AREA_WORLD; Object.assign(GFS_BOX, GFS_BOX_WORLD); }
+  else { delete AREA_JET_GRID.world; delete CONV_FRAMES.world; delete MAP_AREAS.world; Object.assign(GFS_BOX, GFS_BOX_REGIONAL); }
+  return !!on;
+}
 const CONV_CLASSES = { 0: 'none', 1: 'potential: CAPE over the threshold, precipitation under it', 2: 'likely: CAPE and precipitation rate both over the threshold', 255: 'no data' };
 const CONV_LOW_CONF_DAY = 4;     // outlook day (run day = 1) from which a model-derived layer says "low confidence"
 const convClass = (cape, mmh, t) => { t = t || THRESHOLDS; return cape == null || isNaN(cape) ? null : cape < t.capeJkg ? 0 : (mmh != null && !isNaN(mmh) && mmh >= t.convPrecipMmH ? 2 : 1); };
@@ -851,6 +883,61 @@ function ecmwfPlan(cycle, outlook, jetHours, convHour) {
     const s0 = stepAt(0); if (s0 >= 0 && s0 % 12 === 0 && s0 + 24 <= 240) ens.push({ date: d, range: s0 + '-' + (s0 + 24) });
   }
   return { jet, conv, ens };
+}
+// ---- airport surface forecast (pure) ---------------------------------------------------------
+// What one cycle has to deliver per outlook day (00 to 24 UTC): the gust steps whose window ends inside the day, the 2 m
+// temperature at the 6-hourly hours, and the two steps whose accumulated precipitation and snowfall frame the day
+// (acc = null when the day began before the cycle or ends after +240 h). gustHours = the hours of the day the gust steps cover.
+function ecmwfSfcPlan(cycle, outlook) {
+  const c = new Date(cycle.iso).getTime(), days = [], steps = {};
+  const need = (st, param) => { (steps[st] || (steps[st] = new Set())).add(param); };
+  for (let d = outlook.from; d <= outlook.to; d = U.addDays(d, 1)) {
+    const s0 = (new Date(d + 'T00:00:00Z').getTime() - c) / 3600000, s1 = s0 + 24, day = { date: d, gust: [], t2: [], acc: null, gustHours: 0 };
+    for (let st = Math.max(1, Math.floor(s0) + 1); st <= s1; st++) if (ecmwfStepOk(st)) { day.gust.push(st); day.gustHours += sfcGustHours(st); need(st, '10fg'); }
+    day.gustHours = Math.min(24, day.gustHours);
+    SFC_T2_HOURS.forEach(h => { const st = s0 + h; if (ecmwfStepOk(st)) { day.t2.push(st); need(st, '2t'); } });
+    if (ecmwfStepOk(s0) && ecmwfStepOk(s1)) { day.acc = [s0, s1]; [s0, s1].forEach(st => { if (st > 0) { need(st, 'tp'); need(st, 'sf'); } }); }
+    if (day.gust.length || day.t2.length || day.acc) days.push(day);
+  }
+  const jobs = [];
+  Object.keys(steps).map(Number).sort((a, b) => a - b).forEach(st => [...steps[st]].forEach(param => jobs.push({ step: st, param })));
+  return { days, jobs, last: jobs.length ? jobs[jobs.length - 1].step : null };
+}
+// got = { '10fg': { step: values }, '2t': {…}, tp: {…}, sf: {…} }, each values array one number per target (hub or grid
+// point) in the fields' own units (m/s, K, m). Returns per day { date, gustHours, rows: [{ gustMaxKt, precipMm, snowMm,
+// tminC, tmaxC }] }; a value whose fields did not arrive is null, never a guess. Step 0 of an accumulation is zero.
+function sfcDays(plan, got, n) {
+  const G = got['10fg'] || {}, T = got['2t'] || {}, r1 = v => Math.round(v * 10) / 10;
+  const acc = (m, st, i) => (st === 0 ? 0 : (m && m[st] ? m[st][i] : null));
+  const diff = (m, a, i) => { if (!a) return null; const x = acc(m, a[0], i), y = acc(m, a[1], i); return x == null || y == null || isNaN(x) || isNaN(y) ? null : r1(Math.max(0, y - x) * 1000); };
+  return plan.days.map(d => {
+    const gs = d.gust.filter(st => G[st]), ts = d.t2.filter(st => T[st]), rows = [];
+    for (let i = 0; i < n; i++) {
+      const gv = gs.map(st => G[st][i]).filter(v => v != null && !isNaN(v)), tv = ts.map(st => T[st][i]).filter(v => v != null && !isNaN(v));
+      rows.push({ gustMaxKt: gv.length ? Math.round(Math.max(...gv) * MS_TO_KT) : null, precipMm: diff(got.tp, d.acc, i), snowMm: diff(got.sf, d.acc, i),
+                  tminC: tv.length ? Math.round(Math.min(...tv) - 273.15) : null, tmaxC: tv.length ? Math.round(Math.max(...tv) - 273.15) : null });
+    }
+    return { date: d.date, gustHours: Math.min(24, gs.reduce((a, st) => a + sfcGustHours(st), 0)), gustSteps: gs.length, t2Steps: ts.length, rows };
+  });
+}
+function sfcFlags(r, t) {
+  t = t || SFC_T; const f = [];
+  if (r.gustMaxKt != null && r.gustMaxKt >= t.gustKt) f.push('gust ' + r.gustMaxKt + ' kt');
+  if (r.snowMm != null && r.snowMm >= t.snowMm) f.push('snow ' + Math.round(r.snowMm) + ' cm');
+  if (r.precipMm != null && r.precipMm >= t.precipMm) f.push('precipitation ' + Math.round(r.precipMm) + ' mm');
+  if (r.tmaxC != null && t.heatC != null && r.tmaxC >= t.heatC) f.push('heat ' + r.tmaxC + ' °C');
+  return f;
+}
+// days from sfcDays -> [{ code, days: [{ date, gustMaxKt, precipMm, snowMm, tminC, tmaxC, flags }] }], one entry per hub
+function hubSfcTable(days, hubs, t) {
+  return (hubs || HUBS).map((h, i) => ({ code: h.code, days: days.map(d => Object.assign({ date: d.date }, d.rows[i], { flags: sfcFlags(d.rows[i], t) }))
+    .filter(d => d.gustMaxKt != null || d.precipMm != null || d.tmaxC != null) }));
+}
+// one byte per point for the relay: kt and mm rounded and capped at 254, temperature as °C + 80, 255 = missing
+function sfcB64(rows, key) {
+  const b = Buffer.alloc(rows.length);
+  rows.forEach((r, i) => { const v = r[key]; b[i] = v == null || isNaN(v) ? SFC_BYTE.missing : Math.max(0, Math.min(254, Math.round(key === 'tmaxC' || key === 'tminC' ? v + SFC_BYTE.tOffset : v))); });
+  return b.toString('base64');
 }
 const parseIndex = text => String(text).split('\n').map(l => l.trim()).filter(Boolean).map(l => JSON.parse(l));
 const pickIndex = (entries, want) => entries.find(e => Object.keys(want).every(k => String(e[k]) === String(want[k]))) || null;
@@ -1417,8 +1504,43 @@ async function fetchWxOutlook({ backfill, hubs, ensPoints }) {
           outlookFrom: outlook.from, label: ECMWF_LABEL });
       return { issued: cycle.iso, cycle: cycle.iso, convective: aggregateDays(steps, outlook, []).convective, convGrid, stepsRead: steps.map(s => s.step), stepsMissing: missing };
     });
-    if (!ec.jet && !ec.ens && !ec.conv) return;
-    const main = ec.jet ? ec.jet.cycleObj.iso : ec.conv ? ec.conv.cycle : ec.ens.cycle;
+    // Airport surface forecast (backlog G1): gust, precipitation, snowfall and 2 m temperature of every outlook day at the
+    // hubs (the Monday run) or at the neutral grid points (the relay: no hub list). Last in the chain, so a late run drops
+    // this part first. Every field is reduced to its targets at once; no global field is kept.
+    if (Array.isArray(hubs) && !hubs.length && !EP) notes.push('ECMWF airport surface forecast not fetched: no hub list in this mode.');
+    else ec.sfc = await run('ecmwf-sfc', 'ECMWF IFS HRES surface forecast at airports (open data)', ECMWF, async () => {
+      const tried = []; let cycle = null, plan = null;
+      for (const c of (ec.jet ? [ec.jet.cycleObj] : []).concat(cands.filter(x => !ec.jet || x.iso !== ec.jet.cycleObj.iso))) {
+        const pl = ecmwfSfcPlan(c, outlook);
+        if (pl.last == null) { tried.push(c.iso.slice(0, 13) + 'Z: nothing in the outlook'); continue; }
+        try { await index(c, pl.last); cycle = c; plan = pl; break; }
+        catch (e) { if (!is404(e)) throw e; tried.push(c.iso.slice(0, 13) + 'Z: not yet published'); }
+      }
+      if (!cycle) throw new Error('no complete cycle (' + tried.join('; ') + ')');
+      const list = hubs || HUBS, got = { '10fg': {}, '2t': {}, tp: {}, sf: {} }, missing = [];
+      let at = null, grid = null;
+      await pool(plan.jobs, ECMWF_PARALLEL, async j => {
+        try {
+          const ents = await index(cycle, j.step), e = pickIndex(ents, { param: j.param }) || (j.param === '10fg' ? pickIndex(ents, { param: '10fg3' }) : null);
+          if (!e) throw new Error('not in the index');
+          const fld = decodeGrib2(await ecRange(ecmwfUrl(cycle, j.step, 'grib2'), e))[0];
+          const gm = { la1: fld.la1, lo1: fld.lo1, di: fld.di, dj: fld.dj, ni: fld.ni, nj: fld.nj, scan: fld.scan };
+          if (!at) { grid = gm; at = EP ? EP.gridPoints(fld, ensPoints, nearestIndex) : list.map(h => nearestIndex(fld, h.lat, h.lon)); }
+          if (JSON.stringify(gm) !== JSON.stringify(grid)) throw new Error('another grid');
+          got[j.param][j.step] = Float32Array.from(at, k => (k < 0 ? NaN : fld.values[k]));
+        } catch (e) { missing.push(j.step + 'h ' + j.param + ' (' + shortErr(e) + ')'); }
+      });
+      if (!at || missing.length > plan.jobs.length / 2) throw new Error('only ' + (plan.jobs.length - missing.length) + ' of ' + plan.jobs.length + ' fields read: ' + missing.slice(0, 6).join(', '));
+      if (missing.length) notes.push('ECMWF airport surface forecast: fields missing — ' + clip(missing.join(', '), 300));
+      const days = sfcDays(plan, got, at.length);
+      const points = EP ? { rule: 'OurAirports large airports with scheduled service, Europe, North America, Middle East (neutral; no hub list)',
+        grid, n: at.length, idx: EP.encodeIdx(at), encoding: 'base64-uint8', missing: SFC_BYTE.missing, tOffset: SFC_BYTE.tOffset,
+        days: days.map(d => ({ date: d.date, gustKt: sfcB64(d.rows, 'gustMaxKt'), precipMm: sfcB64(d.rows, 'precipMm'), snowMm: sfcB64(d.rows, 'snowMm'), tmaxC: sfcB64(d.rows, 'tmaxC') })) } : null;
+      return { issued: cycle.iso, cycle: cycle.iso, hubSfc: EP ? [] : hubSfcTable(days, list), points, missing,
+               days: days.map(d => ({ date: d.date, gustHours: d.gustHours, gustSteps: d.gustSteps, t2Steps: d.t2Steps })) };
+    });
+    if (!ec.jet && !ec.ens && !ec.conv && !ec.sfc) return;
+    const main = ec.jet ? ec.jet.cycleObj.iso : ec.conv ? ec.conv.cycle : ec.ens ? ec.ens.cycle : ec.sfc.cycle;
     out.ecmwf = {
       cycle: main, issued: main, model: 'ECMWF IFS HRES 0.25° (deterministic) and ENS (51 members), open data', label: ECMWF_LABEL,
       attribution: ECMWF_ATTRIBUTION, licence: PAGES.ecmwf,
@@ -1426,10 +1548,12 @@ async function fetchWxOutlook({ backfill, hubs, ensPoints }) {
       convectiveHourUtc: ECMWF_CONV_HOUR, convectiveFields: 'MUCAPE and total precipitation rate (instantaneous)', convective: ec.conv ? ec.conv.convective : null,
       convGrid: ec.conv ? ec.conv.convGrid : null,
       hubProb: ec.ens ? ec.ens.hubProb : [],
+      hubSfc: ec.sfc ? ec.sfc.hubSfc : [],
+      sfc: ec.sfc ? { cycle: ec.sfc.cycle, issued: ec.sfc.issued, label: SFC_LABEL, thresholds: SFC_T, fields: SFC_FIELDS, days: ec.sfc.days, points: ec.sfc.points || null } : null,
       ens: ec.ens ? { cycle: ec.ens.cycle, issued: ec.ens.issued, windows: ec.ens.windows, listedFromPct: ENS_LIST_PCT, points: ec.ens.points || null,
                       fields: { gust15Pct: 'P(10 m gust >= 15 m/s = 29 kt) in the 24 h from 00 UTC', gust25Pct: 'P(10 m gust >= 25 m/s = 49 kt)', tp20Pct: 'P(precipitation >= 20 mm in 24 h)' } } : null,
       stepsRead: { jet: ec.jet ? ec.jet.stepsRead : [], convective: ec.conv ? ec.conv.stepsRead : [] },
-      stepsMissing: { jet: ec.jet ? ec.jet.stepsMissing : [], convective: ec.conv ? ec.conv.stepsMissing : [], ens: ec.ens ? ec.ens.missing : [] },
+      stepsMissing: { jet: ec.jet ? ec.jet.stepsMissing : [], convective: ec.conv ? ec.conv.stepsMissing : [], ens: ec.ens ? ec.ens.missing : [], sfc: ec.sfc ? ec.sfc.missing : [] },
     };
   }
 
@@ -1455,7 +1579,19 @@ async function fetchWxOutlook({ backfill, hubs, ensPoints }) {
 const srcOf = (s, key) => (s.sources || []).find(x => x.key === key) || null;
 const isOk = (s, key) => { const x = srcOf(s, key); return !!(x && x.ok); };
 
+// The hubs of the world overview (area 'world') are for the map and its tables only (Kurt 14 Dec 2026): the text the
+// research run reads keeps the regional hubs, so the briefing's words do not change.
+const WORLD_CODES = new Set(HUBS.filter(h => h.area === 'world').map(h => h.code));
+const notWorld = h => !(h && (h.area === 'world' || WORLD_CODES.has(h.code)));
+function regionalHubs(s) {
+  if (!WORLD_CODES.size || !s) return s;
+  const c = Object.assign({}, s);
+  if (c.gfs && Array.isArray(c.gfs.hubs)) c.gfs = Object.assign({}, c.gfs, { hubs: c.gfs.hubs.filter(notWorld) });
+  if (c.ecmwf) { c.ecmwf = Object.assign({}, c.ecmwf); ['hubProb', 'hubSfc'].forEach(k => { if (Array.isArray(c.ecmwf[k])) c.ecmwf[k] = c.ecmwf[k].filter(notWorld); }); }
+  return c;
+}
 function digest(s) {
+  s = regionalHubs(s);
   const L = [], o = s.outlook || {};
   // Outlook days a model line has no figure for (steps cut by the time budget or missing on the server).
   const gap = ds => { const have = new Set((ds || []).map(d => d.date)), miss = [];
@@ -1529,6 +1665,25 @@ function digest(s) {
     L.push('ECMWF ENSEMBLE PROBABILITIES at the hubs (51 members, 24 h from 00 UTC, nearest 0.25° point; listed from ' + lim + ' %): ' +
       (txt.length ? clip(txt.join(' | '), 900) : 'no hub at ' + lim + ' % or more for gusts ≥ 29 kt, gusts ≥ 49 kt or rain ≥ 20 mm') + '.');
   }
+  if (ec && ec.hubSfc && ec.hubSfc.length && ec.sfc) {
+    const t = ec.sfc.thresholds || SFC_T, days = {};
+    ec.hubSfc.forEach(h => h.days.forEach(d => { const e = days[d.date] || (days[d.date] = { gust: [], snow: [], precip: [], heat: [] });
+      if (d.gustMaxKt != null && d.gustMaxKt >= t.gustKt) e.gust.push(h.code + ' ' + d.gustMaxKt);
+      if (d.snowMm != null && d.snowMm >= t.snowMm) e.snow.push(h.code + ' ' + Math.round(d.snowMm));
+      if (d.precipMm != null && d.precipMm >= t.precipMm) e.precip.push(h.code + ' ' + Math.round(d.precipMm));
+      if (d.tmaxC != null && t.heatC != null && d.tmaxC >= t.heatC) e.heat.push(h.code + ' ' + d.tmaxC); }));
+    const txt = Object.keys(days).sort().map(d => { const e = days[d], p = [];
+      if (e.gust.length) p.push('gust ' + e.gust.join(', ') + ' kt'); if (e.snow.length) p.push('snow ' + e.snow.join(', ') + ' cm');
+      if (e.precip.length) p.push('precipitation ' + e.precip.join(', ') + ' mm'); if (e.heat.length) p.push('heat ' + e.heat.join(', ') + ' °C');
+      return p.length ? wd(d) + ' ' + p.join('; ') : null; }).filter(Boolean);
+    const part = (ec.sfc.days || []).filter(d => d.gustHours < 8).map(d => wd(d.date)), thin = (ec.sfc.days || []).filter(d => d.gustHours >= 8 && d.gustHours < 24).map(d => wd(d.date));
+    L.push('ECMWF HUB SURFACE FORECAST — ' + SFC_LABEL + ' (HRES 0.25°, nearest grid point, run ' + String(ec.sfc.cycle || '').slice(0, 13) + 'Z, days 00 to 24 UTC; ' +
+      'listed from gust ≥ ' + t.gustKt + ' kt, snowfall ≥ ' + t.snowMm + ' mm of water = about ' + t.snowMm + ' cm of snow, precipitation ≥ ' + t.precipMm + ' mm, 2 m temperature ≥ ' + t.heatC + ' °C; ' +
+      (thin.length ? 'on ' + thin.join(', ') + ' the gust is the highest of eight hourly values, one every 3 h, so a short peak can be missed; ' : '') + 'no visibility and no ceiling in this source' +
+      (part.length ? '; gust steps incomplete on ' + part.join(', ') : '') + '): ' +
+      (txt.length ? clip(txt.join(' | '), 900) : 'none of the ' + ec.hubSfc.length + ' hubs listed') +
+      '. Prefer this line to the GFS HUB FLAGS for gusts, snow and heat; the GFS line stays the only (coarse) visibility hint.');
+  }
   const spc = s.spc || {};
   const sp = [];
   (spc.days || []).forEach(d => sp.push('D' + d.day + (d.valid ? ' ' + wd(d.valid.slice(0, 10)) : '') + ' ' + (d.max || 'no thunder') +
@@ -1585,13 +1740,13 @@ function digest(s) {
 }
 
 module.exports = { LABEL, ECMWF_LABEL, ECMWF_ATTRIBUTION, AGREE, ENS_LIST_PCT, ecmwfCycles, ecmwfStepOk, ecmwfUrl, ecmwfPlan, parseIndex, pickIndex,
-                   rangeOf, hubProbs, hubProbTable, compareModels, pool, THRESHOLDS, REGIONS, AREAS, HUBS, decodeGrib2, nearestIndex, valueAt, pickFields, natStep, convStep, levelFor, hubStep, reduceStep,
+                   regionalHubs, notWorld, rangeOf, hubProbs, hubProbTable, sfcGustHours, SFC_T, SFC_LABEL, SFC_FIELDS, SFC_BYTE, ecmwfSfcPlan, sfcDays, sfcFlags, hubSfcTable, sfcB64, compareModels, pool, THRESHOLDS, REGIONS, AREAS, HUBS, decodeGrib2, nearestIndex, valueAt, pickFields, natStep, convStep, levelFor, hubStep, reduceStep,
                    JET_GRID, JET_LEVELS, JET_FL, jetGridOf, jetGridsOf, jetDays, jetLevels, jetLevelMax, getBuffer, getRange,
                    LEVEL_VARS, LEVEL_LEVS, LEVEL_KEYS, LEVEL_LABEL, LEVEL_METHOD, LEVEL_NOTE, LEVEL_BOXES, isaAltM, pressureAltM, levelGridsOf, levelDays,
                    levelSummary, levelLine, levelSteps, GFS_STEPS,
                    aggregateDays, candidateCycles, gfsUrl, isGrib, parseNhcStorms, parseTwo, parseJtwcRss, parseJtwcWarning, parseSpcCat, parseSpcProb,
                    parseAcus48, parseWpcEpd, parseCpcThr, parseCpcMrd, parseSwpc3day, parseSwpcScales, stampToIso, digest,
-                   MAP_AREAS, AREA_JET_GRID, GFS_BOX, areaGridsOf, areaJetLevels, areaLevelDays, areaJetLine, compactSnapshot, fetchWxOutlook, cli,
+                   MAP_AREAS, AREA_JET_GRID, GFS_BOX, GFS_BOX_REGIONAL, GFS_BOX_WORLD, useWorld, areaGridsOf, areaJetLevels, areaLevelDays, areaJetLine, compactSnapshot, fetchWxOutlook, cli,
                    CONV_FRAMES, CONV_CLASSES, CONV_NODATA, CONV_LOW_CONF_DAY, convClass, convGridOf, convGridsOf, convMax, convDays,
                    SPC_POLY_MAX, dpKeep, simplifyRing, spcPolys, spcMapFields };
 

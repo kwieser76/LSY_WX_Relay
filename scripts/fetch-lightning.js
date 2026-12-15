@@ -82,7 +82,16 @@ const GRID = { res: 0.5, lat0: 25, lon0: -80, nlat: 100, nlon: 240 };
 const PX_PER_CELL = 5;                         // 0.1° per pixel → 1200 × 500 px
 // The Middle East frame's grid (BUILD-R4.md box), and the one request box that holds both grids at 0.1° per pixel.
 const GRID_ME = { res: 0.5, lat0: 3, lon0: 14, nlat: 88, nlon: 136 };
-const FRAME = { latS: 3, lonW: -80, latN: 75, lonE: 70, pxPerDeg: 10 };
+const FRAME_REGIONAL = { latS: 3, lonW: -80, latN: 75, lonE: 70, pxPerDeg: 10 };
+// The world overview (14 Dec 2026): the same request reaches south to 58S (1500 × 1330 px, about 76 KB a frame in place of
+// 24 KB, measured), and the frames are cut once more into a 1° grid for the world sheet: Africa, the east of South
+// America, the west of the Indian Ocean. Everything the imager does not see (the Americas west of 70W, Asia, Oceania)
+// is outside the coverage mask: grey, no data. useWorld(false) goes back to the regional frame (the public relay).
+const FRAME_WORLD = { latS: -58, lonW: -80, latN: 75, lonE: 70, pxPerDeg: 10 };
+const GRID_WORLD = { res: 1, lat0: -58, lon0: -170, nlat: 132, nlon: 360 };
+// Off when the module is loaded (tests, the relay); the weekly run switches it on when the script is started by hand or by run-briefing.sh.
+let FRAME = FRAME_REGIONAL, WORLD_ON = false;
+function useWorld(on) { WORLD_ON = !!on; FRAME = WORLD_ON ? FRAME_WORLD : FRAME_REGIONAL; return WORLD_ON; }
 const ALPHA_MIN = 1;                           // "not fully transparent"
 const FRAME_MINUTES = [30];                    // one frame per hour, mid-hour
 const PAUSE_MS = 300;                          // after each answer, before the next request
@@ -314,7 +323,7 @@ function aggregate(frames, dates, grid, cover) {
 // week (from) or one that does not decode. The result is the same as one run reading every frame now.
 const CACHE_VERSION = 1;
 const MISS_TRIES = 3;                          // a frame that failed this often in earlier runs is not asked for again
-const cacheParams = () => JSON.stringify({ GRID, GRID_ME, FRAME, ALPHA_MIN, FRAME_MINUTES });
+const cacheParams = () => JSON.stringify(Object.assign({ GRID, GRID_ME, FRAME, ALPHA_MIN, FRAME_MINUTES }, WORLD_ON ? { GRID_WORLD } : {}));
 // The usable frames of a cache, or { dropped: reason }.
 function readCache(c, from) {
   if (c == null) return { frames: new Map(), misses: {}, dropped: null };
@@ -322,11 +331,13 @@ function readCache(c, from) {
   if (typeof c !== 'object' || c.kind !== 'lightning' || c.version !== CACHE_VERSION) return fresh('not a lightning cache of version ' + CACHE_VERSION);
   if (c.params !== cacheParams()) return fresh('written with other grid or frame settings');
   if (c.from !== from) return fresh('of another week (' + c.from + ')');
-  const frames = new Map(), N = GRID.nlat * GRID.nlon, NM = GRID_ME.nlat * GRID_ME.nlon;
+  const frames = new Map(), N = GRID.nlat * GRID.nlon, NM = GRID_ME.nlat * GRID_ME.nlon, NW = GRID_WORLD.nlat * GRID_WORLD.nlon;
   for (const [time, x] of Object.entries(c.frames || {})) {
     const lit = rleDecode(x && x.lit), litMe = rleDecode(x && x.litMe);
     if (lit.length !== N || litMe.length !== NM || !/^[0-9a-f]{40}$/.test(String(x.sha1))) return fresh('frame ' + time + ' does not decode');
-    frames.set(time, { lit: Uint8Array.from(lit), litMe: Uint8Array.from(litMe), empty: !!x.empty, emptyMe: !!x.emptyMe, sha1: x.sha1 });
+    const litW = WORLD_ON ? rleDecode(x && x.litW) : null;
+    if (litW && litW.length !== NW) return fresh('frame ' + time + ' does not decode (world grid)');
+    frames.set(time, Object.assign({ lit: Uint8Array.from(lit), litMe: Uint8Array.from(litMe), empty: !!x.empty, emptyMe: !!x.emptyMe, sha1: x.sha1 }, litW ? { litW: Uint8Array.from(litW) } : {}));
   }
   const misses = {};
   Object.entries(c.misses || {}).forEach(([t, n]) => { if (Number.isInteger(n) && n > 0) misses[t] = n; });
@@ -334,7 +345,7 @@ function readCache(c, from) {
 }
 function writeCache(from, frames, misses) {
   const out = { kind: 'lightning', version: CACHE_VERSION, params: cacheParams(), from, frames: {}, misses };
-  frames.forEach(f => { if (f.lit) out.frames[f.time] = { lit: rleEncode(f.lit), litMe: rleEncode(f.litMe), empty: !!f.empty, emptyMe: !!f.emptyMe, sha1: f.sha1 }; });
+  frames.forEach(f => { if (f.lit) out.frames[f.time] = Object.assign({ lit: rleEncode(f.lit), litMe: rleEncode(f.litMe), empty: !!f.empty, emptyMe: !!f.emptyMe, sha1: f.sha1 }, f.litW ? { litW: rleEncode(f.litW) } : {}); });
   return out;
 }
 
@@ -364,7 +375,7 @@ async function fetchLightning({ from, to, pauseMs, nowMs: nowArg, cache, maxFram
   for (const f of plan.planned) {
     if (C) {
       const x = C.frames.get(f.time);
-      if (x) { frames.push(Object.assign({}, f, { lit: x.lit, empty: x.empty, litMe: x.litMe, emptyMe: x.emptyMe, sha1: x.sha1 })); reused++; continue; }
+      if (x) { frames.push(Object.assign({}, f, { lit: x.lit, empty: x.empty, litMe: x.litMe, emptyMe: x.emptyMe, sha1: x.sha1 }, x.litW ? { litW: x.litW } : {})); reused++; continue; }
       if ((C.misses[f.time] || 0) >= MISS_TRIES) { miss(f, 'failed in ' + MISS_TRIES + ' earlier runs, not asked again'); continue; }
       if (!stopped && (hits[HOST] || 0) >= maxReq) stopped = 'request cap of ' + maxReq + ' for this run reached (the rest follows in a later run)';
     }
@@ -388,10 +399,11 @@ async function fetchLightning({ from, to, pauseMs, nowMs: nowArg, cache, maxFram
       try {
         const png = PNG.decode(r.buf);
         const lit = litCells(png, GRID, ALPHA_MIN, FRAME), litMe = litCells(png, GRID_ME, ALPHA_MIN, FRAME);
-        const anyAtl = lit.some(v => v), anyMe = litMe.some(v => v);
+        const litW = WORLD_ON ? litCells(png, GRID_WORLD, ALPHA_MIN, FRAME) : null;
+        const anyAtl = lit.some(v => v), anyMe = litMe.some(v => v) || !!(litW && litW.some(v => v));
         const h = crypto.createHash('sha1').update(r.buf).digest('hex');
         if ((anyAtl || anyMe) && seen.has(h)) { dup++; why = 'same image as ' + seen.get(h) + ' (the server\'s nearest-time stand-in)'; }
-        else { seen.set(h, f.time); frames.push(Object.assign({}, f, { lit, empty: !anyAtl, litMe, emptyMe: !anyMe }, C ? { sha1: h } : {})); failRun = 0; }
+        else { seen.set(h, f.time); frames.push(Object.assign({}, f, { lit, empty: !anyAtl, litMe, emptyMe: !litMe.some(v => v) }, litW ? { litW } : {}, C ? { sha1: h } : {})); failRun = 0; }
       } catch (e) { why = 'PNG not decoded — ' + clip(e.message, 80); }
     }
     if (why) {
@@ -434,6 +446,20 @@ async function fetchLightning({ from, to, pauseMs, nowMs: nowArg, cache, maxFram
   read.forEach(f => { for (let k = 0; k < coverMe.length; k++) if (f.litMe[k] && !coverMe[k]) { coverMe[k] = 1; addedMe++; } });
   const aggMe = aggregate(frames.map(f => Object.assign({}, f, { lit: f.lit ? f.litMe : null, empty: f.emptyMe })), dates, GRID_ME, coverMe);
   const coveredMe = coverMe.reduce((a, b) => a + b, 0);
+  // The world sheet from the same frames (only when the world frame was asked for and every frame read carries its cut).
+  let world = null;
+  if (WORLD_ON && read.length && read.every(f => f.litW)) {
+    const coverW = coverageMask(GRID_WORLD);
+    read.forEach(f => { for (let k = 0; k < coverW.length; k++) if (f.litW[k] && !coverW[k]) coverW[k] = 1; });
+    const aggW = aggregate(frames.map(f => Object.assign({}, f, { lit: f.lit ? f.litW : null, empty: !(f.litW && f.litW.some(v => v)) })), dates, GRID_WORLD, coverW);
+    world = { res: GRID_WORLD.res, lat0: GRID_WORLD.lat0, lon0: GRID_WORLD.lon0, nlat: GRID_WORLD.nlat, nlon: GRID_WORLD.nlon, encoding: 'rle',
+              layout: 'cells; row-major south→north, west→east; value = hours with lightning that day (0–24); tokens "v" or "v*n"',
+              coverage: rleEncode(coverW),
+              coverageNote: '1 = inside the MTG-I1 Lightning Imager field of view and the layer extent (58S–70N, 70W–70E): Africa, Europe, the east of South America, the west of the Indian Ocean; ' +
+                            '0 = no data (the Americas west of 70W, Asia, Oceania: no free lightning source), draw grey, never "no lightning"',
+              coveredShare: Math.round(1000 * coverW.reduce((a, b) => a + b, 0) / coverW.length) / 1000,
+              days: aggW.days, week: aggW.week, max: aggW.max, weekMax: aggW.weekMax, litCells: aggW.litCells, hotspots: [] };   // the place names of the hotspot list are for Europe and the Middle East only
+  }
   const year = new Date(nowMs).getUTCFullYear();
   const out = {
     source: 'EUMETSAT MTG Lightning Imager (li_afa) via EUMETView WMS',
@@ -464,6 +490,7 @@ async function fetchLightning({ from, to, pauseMs, nowMs: nowArg, cache, maxFram
     timing: (() => { const q = ms.slice().sort((a, b) => a - b), at = p => q[Math.min(q.length - 1, Math.floor(p * q.length))];
       return q.length ? { medianMs: at(0.5), p90Ms: at(0.9), maxMs: q[q.length - 1], pauseMs: PAUSE_MS, softDeadlineS: softS } : null; })(),
   };
+  if (world) out.areas.world = world;
   if (C) { out.frames.future = plan.future.length; out.incremental = cache.info; }
   out.seconds = Math.round((Date.now() - t0) / 1000);
   const top = agg.hotspots[0];
@@ -517,7 +544,7 @@ function digest(s) {
   return out.join('\n');
 }
 
-module.exports = { WMS, LAYER, GRID, GRID_ME, FRAME, frameSize, unionUrl, boxUrl, PX_PER_CELL, FRAME_MINUTES, HOUR_ORDER, LI_BAND_V, LAYER_EXTENT, AREAS, PAGES,
+module.exports = { WMS, LAYER, GRID, GRID_ME, GRID_WORLD, FRAME_REGIONAL, FRAME_WORLD, useWorld, get FRAME() { return FRAME; }, frameSize, unionUrl, boxUrl, PX_PER_CELL, FRAME_MINUTES, HOUR_ORDER, LI_BAND_V, LAYER_EXTENT, AREAS, PAGES,
                    rleEncode, rleDecode, westEdge, frameUrl, plannedFrames, scanAngles, onDisk, liCovered, coverageMask, litCells, areaOf, aggregate,
                    attributionFor, fetchLightning, digest, CACHE_VERSION, readCache, writeCache };
 // Weekly run (2026-10-29, Kurt): every run keeps the frames it read in data/lightning/frames-<week>.json, and a second
@@ -539,5 +566,6 @@ if (require.main === module) {
     if (fill && cache.info) s.notes = (s.notes || []).concat(['second pass: ' + cache.info.reused + ' frames kept from the first pass, ' + cache.info.fetched + ' asked again' + (cache.info.dropped ? ' (first-pass frames not usable: ' + cache.info.dropped + ')' : '')]);
     return s;
   };
+  useWorld(true);   // the weekly run reads the larger frame for the world sheet
   U.main('fetch-lightning', 'lightning', run, digest);
 }

@@ -49,7 +49,7 @@
 // Incremental: lightning (one frame per hour) and MRMS (one file per hour) are not downloaded again for hours an
 // earlier run of the same week already read; the GFS analyses and the FAA advisory pages of the window are not read
 // again either, nor the SIGWX charts or the contrail classes of a day already read. --cache DIR holds lightning-<week>.json,
-// mrms-<week>.json, gfs.json, faa.json, sigwx.json and contrails.json from the previous run
+// mrms-<week>.json, gfs.json, faa.json, sigwx.json, surface.json and contrails.json from the previous run
 // (the workflow restores them from the data branch); a missing, corrupt or other-week cache means starting fresh. The
 // updated caches are written to <out>/cache/ next to latest.json and published with it.
 //
@@ -82,7 +82,7 @@ const SCRIPTS = path.join(__dirname, 'scripts');
 // Next to relay.js in the packaged copy; in the project (tests) it is the project's own scripts/.
 const LY = (() => { try { return require(path.join(SCRIPTS, 'wx-layers.js')); } catch (e) { return require(path.join(__dirname, '..', '..', 'scripts', 'wx-layers.js')); } })();
 const PART_KEYS = ['wxoutlook', 'sigwx', 'sigwxModel', 'contrails', 'gefscat', 'dust', 'nat', 'since'];
-const SINCE_KEYS = ['wxreview', 'lightning', 'mrms', 'nat', 'gfs', 'faa', 'sigwx', 'contrails'];
+const SINCE_KEYS = ['wxreview', 'lightning', 'mrms', 'nat', 'gfs', 'faa', 'sigwx', 'surface', 'contrails'];
 // The sub-parts on the window of at least MIN_DAYS days (extWindowOf): the registry's layers with window 'ext3'
 // (nat, gfs, faa, sigwx, contrails; ADR-001 Q2 kept wxreview, lightning and mrms on Monday to now). And what faa must never carry.
 const SINCE_EXT = SINCE_KEYS.filter(k => LY.sinceExt().includes(k));
@@ -100,6 +100,8 @@ const STAMPS = {
   'since.sigwx': [['official.producer', 'sigwx-official'], ['model.producer', 'sigwx-model']],
   // 2026-10-21: the contrail layer, the same stamp on the week ahead and the analyses of the window.
   contrails: [['producer', 'contrails']], 'since.contrails': [['producer', 'contrails']],
+  // 15 Dec 2026: surface weather from GFS and the WPC fronts, the analysis days of the window.
+  'since.surface': [['producer', 'surface']],
 };
 const MIN_DAYS = 3;
 const FAA_PRIVATE = ['faa', 'icao', 'code', 'name', 'iata'];
@@ -126,6 +128,8 @@ const ATTRIBUTION_SINCE = {
     'to hours ≥ 40 dBZ and daily radar-estimated hail per 0.5° cell; not original NOAA data.',
   wxreview: () => 'US convective SIGMETs: NOAA/NWS Aviation Weather Center, via the Iowa Environmental Mesonet SIGMET archive (Iowa State University, ' +
     'public domain). SPC storm reports: NOAA/NWS Storm Prediction Center, preliminary (public domain).',
+  surface: fr => 'Surface weather: NOAA/NCEP GFS (public domain), reduced by this relay to isobars and classes per cell; a model field, not an observation.' +
+    (fr ? ' Fronts: NOAA/NWS Weather Prediction Center coded surface analysis (public domain), via the Iowa Environmental Mesonet archive of NWS text products.' : ''),
   nat: () => 'North Atlantic track message: FAA NOTAM System (nms.aim.faa.gov, US Government work); the tracks are issued by Shanwick (EGGX) and Gander (CZQX).',
   natDays: page => 'North Atlantic tracks of the days so far: the FAA NOTAM System track messages (US Government work) as captured twice a day in ' + page + '.',
   faa: () => 'US weather restrictions: FAA Air Traffic Control System Command Center advisories (fly.faa.gov, US Government work, public domain); reduced ' +
@@ -133,7 +137,7 @@ const ATTRIBUTION_SINCE = {
 };
 
 // Part limits (s). The fetchers stop starting requests well before (soft deadlines 90–240 s); the sum plus 60 s is
-// the whole run's limit (2735 s = 45.6 min with the contrails parts of 2026-10-21: 1350 s week ahead, 1325 s since,
+// the whole run's limit (2885 s = 48.1 min with the contrails parts of 2026-10-21 and since.surface of 2026-12-15: 1350 s week ahead, 1475 s since,
 // 60 s), under the workflow's job timeout of 60 min (wx-relay.yml timeout-minutes).
 const PARTS = {
   // 2026-10-13 (ADR-001 Q3): the ECMWF ENS hub probabilities as values at neutral grid points (scripts/ens-points.js: the
@@ -176,6 +180,9 @@ const SINCE = {
   // 2026-10-21: the contrail classes of each day from the GFS 12Z analysis (NOMADS/AWS, the same cycle as the model
   // SIGWX of since.sigwx). One cache file cache/contrails.json; a day read before is not read again.
   contrails: { limit: 120, cache: true, weekly: false, run: (xw, cache) => req('fetch-contrails.js').fetchContrailsObserved({ from: xw.from, to: xw.to, cache, softDeadlineS: 90 }) },
+  // 15 Dec 2026 (Kurt): surface weather of each day (GFS 06Z run +6 h: pressure, low visibility, gusts, snow, freezing
+  // level) and the WPC fronts. One cache file cache/surface.json; a day read before is not read again.
+  surface: { limit: 150, cache: true, weekly: false, run: (xw, cache) => req('fetch-surface.js').fetchSurfaceObserved({ from: xw.from, to: xw.to, cache, softDeadlineS: 100 }) },
 };
 async function fetchSigwxSince(xw, cache) {
   const prev = cache && cache.prev && cache.prev.kind === 'sigwxSince' ? cache.prev : {};
@@ -354,6 +361,11 @@ function finishPart(key, s, win, generatedAt) {
     if (s.model) Object.keys(s.model.areas || {}).forEach(a => { const A = s.model.areas[a], n = (A.days || []).length;
       A.days = (A.days || []).filter(d => inW(d.date) && d.kind === 'analysis'); if (A.days.length !== n) emptied.push('sigwx.model.areas.' + a + '.days (outside the window or not an analysis)'); });
   }
+  if (key === 'since.surface') {
+    // Only the analysis days of the window.
+    const n = (s.days || []).length; s.days = (s.days || []).filter(d => d.date >= win.from && d.date <= win.to && d.kind === 'analysis');
+    if (s.days.length !== n) emptied.push('surface.days (outside the window or not an analysis)');
+  }
   if (key === 'since.contrails') {
     // Only the analysis days of the window (today's forecast day stays in parts.contrails), as the model half of since.sigwx.
     const inW = d => d >= win.from && d <= win.to;
@@ -370,6 +382,7 @@ function finishPart(key, s, win, generatedAt) {
   if (key === 'wxoutlook') {
     empty(s.gfs, 'hubs', 'gfs.hubs');
     empty(s.ecmwf, 'hubProb', 'ecmwf.hubProb');
+    empty(s.ecmwf, 'hubSfc', 'ecmwf.hubSfc');
     ((s.spc && s.spc.days) || []).forEach((d, i) => empty(d, 'hubs', 'spc.days[' + i + '].hubs'));
     ((s.spc && s.spc.d48 && s.spc.d48.days) || []).forEach((d, i) => empty(d, 'hubs', 'spc.d48.days[' + i + '].hubs'));
   }
@@ -383,11 +396,11 @@ function finishPart(key, s, win, generatedAt) {
     if (f.length !== d.length) emptied.push(key + '.areas.' + a + '.days (analysis ' + (d.length - f.length) + ')');
     s.areas[a].days = f;
   });
-  // Belt and braces: no hubs/hubProb array with content anywhere in the part.
+  // Belt and braces: no hubs/hubProb/hubSfc array with content anywhere in the part.
   (function walk(v, p) {
     if (Array.isArray(v)) return v.forEach((x, i) => walk(x, p + '[' + i + ']'));
     if (!v || typeof v !== 'object') return;
-    Object.keys(v).forEach(k => { if ((k === 'hubs' || k === 'hubProb') && Array.isArray(v[k]) && v[k].length) { emptied.push(p + '.' + k + ' (' + v[k].length + ')'); v[k] = []; } else walk(v[k], p + '.' + k); });
+    Object.keys(v).forEach(k => { if ((k === 'hubs' || k === 'hubProb' || k === 'hubSfc') && Array.isArray(v[k]) && v[k].length) { emptied.push(p + '.' + k + ' (' + v[k].length + ')'); v[k] = []; } else walk(v[k], p + '.' + k); });
   })(s, key);
   return emptied;
 }
@@ -443,6 +456,7 @@ function validate(L) {
     if (!o.outlook || o.outlook.from !== w.from || o.outlook.to !== w.to) P.push('wxoutlook.outlook ≠ window');
     if (o.gfs && (o.gfs.hubs || []).length) P.push('wxoutlook.gfs.hubs not empty');
     if (o.ecmwf && (o.ecmwf.hubProb || []).length) P.push('wxoutlook.ecmwf.hubProb not empty');
+    if (o.ecmwf && (o.ecmwf.hubSfc || []).length) P.push('wxoutlook.ecmwf.hubSfc not empty');
     if (!o.gfs) P.push('warn: wxoutlook without GFS (' + ((o.sources || []).find(x => x.key === 'gfs') || {}).error + ')');
   }
   const sx = parts.sigwx;
@@ -523,6 +537,10 @@ function validate(L) {
     }
     // 2026-10-21: the contrail classes of the window, analysis days only, every ctr grid complete (as the page draws it).
     if (si.contrails) checkContrails(P, si.contrails, 'since.contrails', 'analysis', xw.from, xw.to);
+    // 15 Dec 2026: surface weather, analysis days of the window with their isobars; the grids as the page reads them.
+    if (si.surface) { const sf = si.surface, g = sf.grid, fg = sf.frzGrid, okG = x => x && x.nlat > 0 && x.nlon > 0 && x.res > 0;
+      if (!okG(g) || !okG(fg) || !Array.isArray(sf.days) || !sf.days.length) P.push('since.surface grid or days missing');
+      else sf.days.forEach(d => { if (!inX(d.date) || d.kind !== 'analysis' || !d.p || !Array.isArray(d.p.lines) || !Array.isArray(d.p.centres)) P.push('since.surface ' + d.date + ' must be an analysis day of its window with isobars'); }); }
     if (!SINCE_KEYS.some(k => si[k])) P.push('since has no sub-part (null when all failed)');
     const r = si.wxreview;
     if (r) {
@@ -584,6 +602,7 @@ function assemble(win, generatedAt, results, env, sinceWin) {
   if (si && si.mrms) L.attribution.push(ATTRIBUTION_SINCE.mrms());
   if (si && si.nat) L.attribution.push(ATTRIBUTION_SINCE.natDays((si.nat.source && si.nat.source.page) || 'a public archive'));
   if (si && si.faa) L.attribution.push(ATTRIBUTION_SINCE.faa());
+  if (si && si.surface) L.attribution.push(ATTRIBUTION_SINCE.surface(!!si.surface.fronts));
   return L;
 }
 
@@ -605,6 +624,8 @@ async function main(argv) {
   const only = arg('--parts') ? arg('--parts').split(',') : null;
   const allow = []; a.forEach((x, i) => { if (x === '--allow-host' && a[i + 1]) allow.push(a[i + 1]); });
   const log = s => console.log(s);
+  // The world overview stays out of the public file until it is split by area (size budget, 14 Dec 2026): regional GFS box, no world grids.
+  req('fetch-wxoutlook.js').useWorld(false); req('fetch-sigwx.js').useWorld(false); req('fetch-dust.js').useWorld(false); req('fetch-lightning.js').useWorld(false);
   const t0 = Date.now(), win = windowOf(t0), generatedAt = new Date(t0).toISOString();
   const budget = ORDER.filter(k => k !== 'since').reduce((s, k) => s + PARTS[k].limit, 0) + SINCE_KEYS.reduce((s, k) => s + SINCE[k].limit, 0) + 60;
   setTimeout(() => { log('relay: FAILED — whole run over ' + budget + ' s; nothing written'); process.exit(1); }, budget * 1000).unref();

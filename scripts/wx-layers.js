@@ -38,6 +38,9 @@ const LAYERS = {
     profile: { levels: ['300', '250', '200'], hourUtc: 12, criterion: 'SAC + RHi threshold',
                aircraft: { eta: 0.3, eiH2o: 1.23, qFuel: 43.13e6, cp: 1004, eps: 0.622, eSat: 'MK05' },
                thresholds: { rhiPersistent: 0.95, minPts: 5 }, leadMaxH: 72 } },
+  // 15 Dec 2026 (v1.31.0): surface weather from GFS and the WPC fronts; the same producer in Briefing week and This week.
+  'surface': { producer: 'fetch-surface.js fetchSurface / fetchSurfaceObserved', version: 1, privacy: 'public', window: 'ext3', relay: ['since.surface'],
+    profile: { hourUtc: 12, past: '06Z run +6 h', fields: ['pressure', 'visibility', 'gusts', 'snow', 'freezing level'], fronts: 'WPC coded surface analysis nearest 12Z' } },
   'gfs-jet': { producer: 'fetch-wxreview.js readGfsDay → fetch-wxoutlook.js jetLevels (fetchWxReview jetChain, fetchGfsObserved)', version: 1, privacy: 'public', window: 'ext3', relay: ['since.gfs'],
     // ADR-001 Q1: FL300, FL340 and FL390 in every view.
     profile: { levels: ['300', '250', '200'], hourUtc: 0, cycle: '00Z analysis (f000), NOMADS, else the AWS archive' } },

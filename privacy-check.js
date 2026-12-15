@@ -11,7 +11,7 @@
 // Built-in rules (always on):
 //   email        any e-mail address except the GitHub noreply addresses the workflow commits with
 //   local path   a user home folder (macOS, Linux, Windows) or a synced cloud-drive folder
-//   hub arrays   in JSON: a "hubs" or "hubProb" array or object with content, or any array of objects that pairs
+//   hub arrays   in JSON: a "hubs", "hubProb" or "hubSfc" array or object with content, or any array of objects that pairs
 //                an airport code ("code"/"icao") with a position ("lat"/"lon")
 //   report text  in JSON string values: the text of a SIGMET (ICAO "XXXX SIGMET … VALID ddhhmm/ddhhmm" or a US
 //                "CONVECTIVE SIGMET 12E"), a pilot report ("UA /OV …") or a METAR/SPECI — the relay publishes
@@ -88,9 +88,9 @@ function checkJson(name, obj) {
       v.forEach((x, i) => walk(x, p + '[' + i + ']'));
     } else if (v && typeof v === 'object') {
       Object.keys(v).forEach(k => {
-        if ((k === 'hubs' || k === 'hubProb') && Array.isArray(v[k]) && v[k].length)
+        if ((k === 'hubs' || k === 'hubProb' || k === 'hubSfc') && Array.isArray(v[k]) && v[k].length)
           F.push({ file: name, rule: 'hub array with content', text: p + '.' + k + ' [' + v[k].length + ']', at: JSON.stringify(v[k]).slice(0, 90), fatal: true });
-        else if ((k === 'hubs' || k === 'hubProb') && v[k] && typeof v[k] === 'object' && !Array.isArray(v[k]) && Object.keys(v[k]).length)
+        else if ((k === 'hubs' || k === 'hubProb' || k === 'hubSfc') && v[k] && typeof v[k] === 'object' && !Array.isArray(v[k]) && Object.keys(v[k]).length)
           F.push({ file: name, rule: 'hub table with content', text: p + '.' + k + ' {' + Object.keys(v[k]).slice(0, 4).join(', ') + '}', at: JSON.stringify(v[k]).slice(0, 90), fatal: true });
         walk(v[k], p + '.' + k);
       });

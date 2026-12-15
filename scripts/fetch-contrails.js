@@ -90,7 +90,7 @@ const NET = {
 // TMP, RH and SPFH at the three levels (contrail-diag.js: nomadsSelection / idxWanted / expectedKeys with the
 // convention check on). The same selection for every file, analysis or forecast.
 const WITH_Q = true;
-const nomadsUrlOf = job => { const sel = C.nomadsSelection(WITH_Q); return D.nomadsUrl(NOMADS, job.cycle, job.fh, sel.vars, sel.levs, WORK); };
+const nomadsUrlOf = job => { const sel = C.nomadsSelection(WITH_Q); return D.nomadsUrl(NOMADS, job.cycle, job.fh, sel.vars, sel.levs, SM.dlBox()); };
 // Decoded messages -> work-grid fields { 'TMP:250': grid, ... }, the first message of each key.
 function fieldsOf(msgs) {
   const f = {};
@@ -402,5 +402,6 @@ module.exports = { NAME, DIR, LABEL, ATTRIBUTION, DISCLAIMER, PAGES, LEVELS, LEA
                    fetchContrails, readObsCache, obsFinal, fetchContrailsObserved };
 if (require.main === module) {
   const c = U.cli(process.argv);
+  SM.useWorld(true);   // the weekly run also fills the world frame (off for tests, the relay and the golden files)
   U.main(NAME, DIR, fetchContrails, digest).then(() => { if (!c.has('--print-digest') && c.week) rewriteCompact(c.week); });
 }

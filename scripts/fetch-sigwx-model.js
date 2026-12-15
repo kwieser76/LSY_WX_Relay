@@ -86,6 +86,16 @@ const BANDS = ['300', '250', '200'];
 const CAT_FIXED = [8, 12];                                      // 1e-7 s^-2
 const CAT_PCT = [0.95, 0.98];                                   // percentile option: top 5 % / 2 %
 const HAZARD_MAX_H = 72;
+// Icing potential (15 Dec 2026, asked for by Kurt): temperature and relative humidity at four levels below the CAT bands.
+// Class 1 "icing potential": 0 to -20 °C and humidity of 90 % or more. Class 2 "higher icing potential": -3 to -15 °C and
+// 97 % or more; a 2° cell gets a class when at least half of its points (13 of 25) reach it at one level. Measured on
+// 9 Dec 2026: with 80 % / 90 % and a fifth of the cell the areas covered most of the oceans and said nothing. A temperature and humidity rule only: it shows where supercooled cloud is likely, not how much ice an
+// aircraft collects, so it is a potential and never a moderate or severe grade. Off when the module is loaded (tests, the
+// relay, the golden files read recorded files without these fields); the weekly script switches it on.
+const ICE_LEVELS = [700, 600, 500, 400], ICE_FL = { 700: 100, 600: 140, 500: 180, 400: 240 };
+const ICE_RULE = [{ tMin: -20, tMax: 0, rh: 90 }, { tMin: -15, tMax: -3, rh: 97 }], ICE_MIN_PTS = 13;
+let ICE_ON = false;
+function useIce(on) { ICE_ON = !!on; return ICE_ON; }
 const JET_MIN_KT = 80, JET_DEPTH_KT = 120, JET_MIN_KM = 900, JET_PIECE_KM = 400, JET_MAX = 8, JET_TOL = 0.3;
 const NOMADS_MAX_AGE_H = 8 * 24, NOMADS_GAP_MS = 1100, AWS_PARALLEL = 4, LAG_H = 5;
 const SOFT_DEADLINE_S = 150, TIMEOUT_MS = 45000;
@@ -102,6 +112,7 @@ function nomadsSelection(need) {
   const vars = [], levs = [];
   if (need.prof) { vars.push('UGRD', 'VGRD', 'ICAHT'); levs.push(...PROFILE.map(p => p + '_mb'), 'max_wind', 'tropopause'); }
   if (need.cat) { vars.push('HGT'); CAT_LEVELS.forEach(p => { if (!levs.includes(p + '_mb')) levs.push(p + '_mb'); }); }
+  if (need.cat && ICE_ON) { vars.push('TMP', 'RH'); ICE_LEVELS.forEach(p => { if (!levs.includes(p + '_mb')) levs.push(p + '_mb'); }); }
   if (need.cb) { vars.push('CPRAT', 'PRES'); levs.push('surface', 'convective_cloud_top_level', 'convective_cloud_bottom_level'); }
   return { vars, levs };
 }
@@ -113,6 +124,7 @@ function idxWanted(need) {
       if (r.v === 'ICAHT' && (r.lev === 'max wind' || r.lev === 'tropopause')) return true;
     }
     if (need.cat && r.v === 'HGT' && CAT_LEVELS.includes(mb(r.lev))) return true;
+    if (need.cat && ICE_ON && (r.v === 'TMP' || r.v === 'RH') && ICE_LEVELS.includes(mb(r.lev))) return true;
     if (need.cb) {
       if (r.v === 'CPRAT' && r.lev === 'surface' && /ave/.test(r.desc)) return true;
       if (r.v === 'PRES' && /^convective cloud (top|bottom) level$/.test(r.lev)) return true;
@@ -136,6 +148,21 @@ function fieldsOf(msgs) {
 
 // ---- products of one file -----------------------------------------------------------------------
 const OG = Object.fromEntries(AREA_IDS.map(a => [a, D.outGrid(AREAS[a], RES)]));
+// The world overview (14 Dec 2026): a fourth frame "world" on the same 2° grid, 58S–74N right round the globe from the cut at 170W,
+// cut from a work grid that covers it. Off when the module is loaded (tests, the relay, the golden files); the three
+// scripts that share these frames (this one, fetch-gefs-cat.js, fetch-contrails.js) switch it on when started.
+// The shared objects are changed in place, because the other scripts hold references to them.
+const WORK_REGIONAL = Object.assign({}, WORK), WORK_WORLD = { s: -60, n: 77, w: -172, e: 190 };
+// The frame starts at the cut of the world sheet (170W) and runs east past 180: a contour that crossed the cut was drawn
+// as a stripe across the whole map (seen 14 Dec 2026 with a frame from 180W). The download is the whole globe (worldBox).
+const WORLD_AREA = { name: 'World', s: -58, n: 74, w: -170, e: 188 };
+const dlBox = () => (WORK.e > 180 ? { s: WORK.s, n: WORK.n, w: -180, e: 179.5 } : WORK);
+function useWorld(on) {
+  const i = AREA_IDS.indexOf('world');
+  if (on) { Object.assign(WORK, WORK_WORLD); AREAS.world = WORLD_AREA; OG.world = D.outGrid(WORLD_AREA, RES); if (i < 0) AREA_IDS.push('world'); }
+  else { Object.assign(WORK, WORK_REGIONAL); delete AREAS.world; delete OG.world; if (i >= 0) AREA_IDS.splice(i, 1); }
+  return !!on;
+}
 
 // Jets on the work grid, then cut per frame: [{ fl, kt, depth, at, path }] strongest first.
 function jetsOf(f) {
@@ -190,6 +217,25 @@ function catOf(f) {
     const [l1, l2] = D.BAND_LAYERS[b].map(([lo, hi]) => layers[lo + '-' + hi]);
     const band = D.maxOf(l1, l2);
     AREA_IDS.forEach(a => { out[a][b] = Float32Array.from(D.blockGrid(band, g, OG[a], HALF, list => D.kthHighest(list, MIN_PTS))); });
+  });
+  return out;
+}
+// Icing potential per frame: cls = class 0/1/2 of the cell (the highest class that ICE_MIN_PTS of its points reach at one
+// level), lev = which levels reach class 1 in the cell, as bits (1 = the lowest level). null when a field is missing.
+function icePoint(tK, rh) {
+  const t = tK - 273.15; if (!isFinite(t) || !isFinite(rh)) return 0;
+  if (t >= ICE_RULE[1].tMin && t <= ICE_RULE[1].tMax && rh >= ICE_RULE[1].rh) return 2;
+  return t >= ICE_RULE[0].tMin && t <= ICE_RULE[0].tMax && rh >= ICE_RULE[0].rh ? 1 : 0;
+}
+function iceOf(f) {
+  const lv = ICE_LEVELS.map(p => ({ t: f['TMP:' + p], h: f['RH:' + p] }));
+  if (lv.some(x => !x.t || !x.h)) return null;
+  const g = lv[0].t, n = g.v.length, per = lv.map(x => { const c = new Float32Array(n); for (let i = 0; i < n; i++) c[i] = icePoint(x.t.v[i], x.h.v[i]); return c; });
+  const out = {}, kth = list => Math.max(0, D.kthHighest(list, ICE_MIN_PTS) || 0);
+  AREA_IDS.forEach(a => {
+    const n2 = OG[a].nlat * OG[a].nlon, cls = new Array(n2).fill(0), lev = new Array(n2).fill(0);
+    per.forEach((c, k) => { D.blockGrid(c, g, OG[a], HALF, kth).forEach((v, i) => { if (v >= 1) { lev[i] |= 1 << k; if (v > cls[i]) cls[i] = Math.round(v); } }); });
+    out[a] = { cls: D.rleEncode(cls), lev: D.rleEncode(lev), cells: [cls.filter(v => v >= 1).length, cls.filter(v => v >= 2).length] };
   });
   return out;
 }
@@ -262,7 +308,7 @@ async function fetchSigwxModel({ to, from, backfill, aheadOnly, pastOnly, dates 
 
   async function viaNomads(job) {
     const sel = nomadsSelection(job.need);
-    const url = D.nomadsUrl(NOMADS, job.cycle, job.fh, sel.vars, sel.levs, WORK);
+    const url = D.nomadsUrl(NOMADS, job.cycle, job.fh, sel.vars, sel.levs, dlBox());
     try {
       const b = await nomadsGet(url);
       bytes[HOST.nomads] += b.length;
@@ -311,6 +357,7 @@ async function fetchSigwxModel({ to, from, backfill, aheadOnly, pastOnly, dates 
     const r = { job, source };
     if (job.need.prof) { r.jets = jetsOf(f); r.trop = tropOf(f); }
     if (job.need.cat) r.cat = catOf(f);
+    if (job.need.cat && ICE_ON) r.ice = iceOf(f);
     if (job.need.cb) r.cb = cbOf(f);
     results[job.id] = r;
   }
@@ -345,12 +392,14 @@ async function fetchSigwxModel({ to, from, backfill, aheadOnly, pastOnly, dates 
       if (P.cat) day.bands = Object.fromEntries(BANDS.map(b => [b, { cat: classesOf(P.cat[a][b], thresholds[a][b]) }]));
       day.jets = (P.jets && P.jets[a]) || [];
       if (P.trop) day.trop = P.trop[a];
+      if (P.ice) day.ice = { cls: P.ice[a].cls, lev: P.ice[a].lev };
       if (C && C.cb) day.cb = { extent: C.cb[a].extent, topFL: C.cb[a].topFL, run: D.cycleLabel(C.job.cycle), lead: C.job.fh };
       areas[a].days.push(day);
     });
   });
   if (!Object.keys(results).some(k => results[k].job.need.prof)) throw new Error('no GFS file read: ' + failed.slice(0, 3).join('; '));
   if (failed.length) notes.push('GFS files not read: ' + failed.join(', ') + '. A missing day is a gap in the data, not calm weather.');
+  if (ICE_ON && dayPlan.some(dp => results[dp.prof] && results[dp.prof].job.need.cat && !results[dp.prof].ice)) notes.push('Icing potential: temperature or humidity missing in a GFS file; that day has no icing areas (a gap, not calm weather).');
   if (missingDays.length) notes.push('No model SIGWX for ' + missingDays.join(', ') + ' (GFS file not read).');
   if (via.aws.length && !forceAws) notes.push('Read from the NOAA GFS archive on AWS (NOMADS ' + (dead[HOST.nomads] ? 'stopped' : 'no longer had them or failed') + '): ' + via.aws.join(', ') + '.' + (nomadsErrors.length ? ' NOMADS: ' + nomadsErrors.join('; ') + '.' : ''));
   notes.push('CAT, CB: up to +' + HAZARD_MAX_H + ' h only; beyond that the week-ahead days carry jets and tropopause only.');
@@ -371,6 +420,10 @@ async function fetchSigwxModel({ to, from, backfill, aheadOnly, pastOnly, dates 
           time: 'past days: 6-h forecast of the 06Z cycle (rain averaged 06–12Z); ahead: the 12Z step (rain averaged over the 6 h before)', draw: 'extent ≥ 5 ≈ OCNL (WAFC guidance: cover 0.5)', leadMaxH: HAZARD_MAX_H },
     jets: { method: 'axes through the speed maxima of the GFS max-wind level, ≥ ' + JET_MIN_KT + ' kt, ≥ ' + JET_MIN_KM + ' km; FL and kt at the maximum of each piece inside the frame; strongest ' + JET_MAX + ' per frame and day',
             depth: '[base, top] FL of the ' + JET_MIN_KT + '-kt wind below and above the core (ICAO), only for cores ≥ ' + JET_DEPTH_KT + ' kt, from u/v at 500–100 hPa; null = beyond FL180 / FL530 or no depth shown', limitation: 'one max-wind level per GFS column: a polar and a subtropical jet above the same point merge' },
+    ice: ICE_ON ? { method: 'GFS temperature and relative humidity at ' + ICE_LEVELS.join(', ') + ' hPa; class 1 where 0 to -20 °C and humidity ≥ ' + ICE_RULE[0].rh + ' %, class 2 where -3 to -15 °C and humidity ≥ ' + ICE_RULE[1].rh + ' %',
+      levels: ICE_LEVELS.map(p => ({ hPa: p, fl: ICE_FL[p] })), classes: { 1: 'icing potential', 2: 'higher icing potential' }, cell: 'class c when at least ' + ICE_MIN_PTS + ' of the 25 0.5° points reach it at one level',
+      encoding: 'cls: rle of classes 0/1/2; lev: rle of bits, bit k set = level k (from the lowest) reaches class 1 in the cell', leadMaxH: HAZARD_MAX_H,
+      wording: 'potential, never a moderate/severe grade; a temperature and humidity rule, no cloud water, no aircraft type' } : undefined,
     trop: { method: 'GFS ICAHT at the tropopause (pressure altitude) as FL, median of the cell' },
     past: aheadOnly ? { from: null, to: null, hour: '12Z', kind: 'not fetched (ahead-only)' } : { from, to, hour: '12Z', kind: 'GFS analyses (f000)' },
     ahead: { run: D.cycleLabel(run), from: ahead[0] && ahead[0].date, to: ahead.length ? ahead[ahead.length - 1].date : null, hazardsTo: (ahead.filter(p => p.hazards).pop() || {}).date || null, mode: backfill ? 'backfill: 00Z cycle after the window, from the archive' : 'latest complete cycle at run time' },
@@ -498,10 +551,12 @@ function rewriteCompact(week) {
   } catch (e) { /* nothing written by this run, or unreadable: leave it */ }
 }
 
-module.exports = { LABEL, ATTRIBUTION, DISCLAIMER, AREAS, AREA_IDS, WORK, RES, PROFILE, CAT_LEVELS, BANDS, CAT_FIXED, OG,
+module.exports = { useIce, iceOf, icePoint, ICE_LEVELS, ICE_FL, ICE_RULE, ICE_MIN_PTS, useWorld, dlBox, WORK_WORLD, WORLD_AREA, LABEL, ATTRIBUTION, DISCLAIMER, AREAS, AREA_IDS, WORK, RES, PROFILE, CAT_LEVELS, BANDS, CAT_FIXED, OG,
                    nomadsSelection, idxWanted, expectedKeys, fieldsOf, jetsOf, tropOf, catOf, cbOf, areaLine, digest, fetchSigwxModel,
                    readObsCache, fetchSigwxModelObserved };
 if (require.main === module) {
   const c = U.cli(process.argv);
+  useIce(true);     // the weekly run also derives the icing potential
+  useWorld(true);   // the weekly run also fills the world frame (off for tests, the relay and the golden files)
   U.main(NAME, DIR, fetchSigwxModel, digest).then(() => { if (!c.has('--print-digest') && c.week) rewriteCompact(c.week); });
 }

@@ -366,7 +366,7 @@ function idxRanges(rows, want) {
 
 // GRIB2 message (as decoded by fetch-wxoutlook.js decodeGrib2) -> field key: 'UGRD:250', 'HGT:300',
 // 'UGRD:maxw', 'ICAHT:maxw', 'ICAHT:trop', 'PRES:convtop', 'PRES:convbot', 'CPRAT:avg'; null otherwise.
-const PARAM = { '2.2': 'UGRD', '2.3': 'VGRD', '3.5': 'HGT', '3.3': 'ICAHT', '3.0': 'PRES' };
+const PARAM = { '2.2': 'UGRD', '2.3': 'VGRD', '3.5': 'HGT', '3.3': 'ICAHT', '3.0': 'PRES', '0.0': 'TMP', '1.1': 'RH' };   // TMP, RH: the icing potential (15 Dec 2026)
 function keyOf(m) {
   if (m.discipline !== 0) return null;
   if (m.cat === 1 && (m.num === 37 || m.num === 196) && m.surfType === 1) return m.pdtn === 8 ? 'CPRAT:avg' : null;

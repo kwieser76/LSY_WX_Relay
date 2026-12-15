@@ -96,7 +96,9 @@ const NOMADS = 'https://nomads.ncep.noaa.gov/cgi-bin/filter_gfs_1p00.pl';
 // the flight-level grids (same request; about 270 KB instead of 50 KB).
 // One box around the grid points of every map frame (Europe/NAT, North America, Middle East): 4–75N 170W–82E.
 const GFS_BOX = (() => { const gs = [WX.JET_GRID].concat(Object.values(WX.AREA_JET_GRID));
-  return { top: Math.max(...gs.map(g => g.latMax)), bottom: Math.min(...gs.map(g => g.lat0)), left: Math.min(...gs.map(g => g.lon0)), right: Math.max(...gs.map(g => g.lonMax)) }; })();
+  const b = { top: Math.max(...gs.map(g => g.latMax)), bottom: Math.min(...gs.map(g => g.lat0)), left: Math.min(...gs.map(g => g.lon0)), right: Math.max(...gs.map(g => g.lonMax)) };
+  if (b.right - b.left >= 350) { b.left = -180; b.right = 180; }   // the world overview: all longitudes
+  return b; })();
 const gfsAnalysisUrl = (ymd, levels, withLevels) => NOMADS + '?dir=' + encodeURIComponent('/gfs.' + ymd.replace(/-/g, '') + '/00/atmos') + '&file=gfs.t00z.pgrb2.1p00.f000' +
   '&var_UGRD=on&var_VGRD=on' + (withLevels ? WX.LEVEL_VARS.map(v => '&var_' + v + '=on').join('') + WX.LEVEL_LEVS.map(l => '&lev_' + l + '=on').join('') : '') +
   (levels || ['250']).map(l => '&lev_' + l + '_mb=on').join('') +
@@ -508,7 +510,9 @@ function sigmetGrid(samples, grid) {
       const hz = hazardOf(rec);
       if (!GRID_HAZARDS.includes(hz)) return;
       // A ring unwrapped east of 180° is also tried one turn west, for grids that start west of the antimeridian (North America).
-      sigmetRings(rec).reduce((all, r) => all.concat([r], r.some(p => p[0] > 180) ? [r.map(p => [p[0] - 360, p[1]])] : []), []).forEach(r => {
+      // and one turn east for a grid that runs east past 180° (the world overview, 170W round the globe to 190E)
+      sigmetRings(rec).reduce((all, r) => all.concat([r], r.some(p => p[0] > 180) ? [r.map(p => [p[0] - 360, p[1]])] : [],
+        G.lon0 + G.nlon * G.res > 180 && r.some(p => p[0] < G.lon0) ? [r.map(p => [p[0] + 360, p[1]])] : []), []).forEach(r => {
         const xs = r.map(p => p[0]), ys = r.map(p => p[1]);
         const i0 = Math.max(0, Math.floor((Math.min(...xs) - G.lon0) / G.res)), i1 = Math.min(G.nlon - 1, Math.floor((Math.max(...xs) - G.lon0) / G.res));
         const j0 = Math.max(0, Math.floor((Math.min(...ys) - G.lat0) / G.res)), j1 = Math.min(G.nlat - 1, Math.floor((Math.max(...ys) - G.lat0) / G.res));
@@ -765,6 +769,15 @@ function naPirepBlock(rows, window, meta) {
 // text); a whole IEM network per country would be far larger (every small airfield), so the list is the cheapest
 // neutral form. Until then one IEM request named the hubs.
 const ARCHIVE_AIRPORTS = path.join(__dirname, '..', 'tools', 'wx-archive', 'airports.json');
+// The neutral list for the hubs of the world overview (tools/wx-archive/airports-world.json), in two halves: one IEM
+// request with all of it is refused as too long (HTTP 414, measured 14 Dec 2026).
+const WORLD_AIRPORTS = path.join(__dirname, '..', 'tools', 'wx-archive', 'airports-world.json');
+function worldAirportHalves() {
+  let a = []; try { a = JSON.parse(fs.readFileSync(WORLD_AIRPORTS, 'utf8')); } catch (e) { a = []; }
+  if (!Array.isArray(a) || !a.length) return [];
+  const h = Math.ceil(a.length / 2); return [a.slice(0, h), a.slice(h)];
+}
+const worldHubs = hubs => (hubs || HUBS).filter(h => h.area === 'world');
 function archiveAirports() { try { const a = JSON.parse(fs.readFileSync(ARCHIVE_AIRPORTS, 'utf8')); return Array.isArray(a) ? a : []; } catch (e) { return []; } }
 // stations: ICAO strings or {icao} objects; default the archive's neutral list (never the hubs).
 function iemMetarUrl(from, to, stations, fields) {
@@ -1096,6 +1109,7 @@ function addAreaLayers(out, read, conv, naPireps, window, notes) {
       na: naConvectiveGrid(read, conv, window, true),
       me: areaSigmet(read, window, 'me', ['AWC international SIGMETs, 3-hourly samples']),
     };
+    if (WX.MAP_AREAS.world) out.sigmetGrid.areas.world = worldSigmet(read, window);   // the world overview; off in the relay and the golden tests
     (out.sigmetGrid.days || []).forEach(d => Object.keys(out.sigmetGrid.areas).forEach(a => {
       const x = out.sigmetGrid.areas[a].days.find(y => y.date === d.date);
       if (x && d.counts) d.counts[a] = x.counts[a];
@@ -1210,20 +1224,38 @@ async function fetchWxReview({ from, to, nowMs: nowArg, gapMs }) {
   async function otherChain() {
     out.hubs = await run('iem-metar', 'Hub METARs (public METAR/TAF archive; IEM for the days it lacks)', IEM_METAR, PAGES.iemMetar, async src => {
       const today = new Date(nowMs).toISOString().slice(0, 10), days = daysOf(from, to).filter(d => d <= today);
-      const rows = [], fromArchive = [], fromIem = [], archiveErr = [];
+      const rows = [], fromArchive = [], fromIem = [], archiveErr = [], worldIcao = new Set(worldHubs(HUBS).map(h => h.icao)), worldFromArchive = [];
       for (const d of days) {
         const rel = d.slice(0, 4) + '/' + d.slice(5, 7) + '/' + d.slice(8, 10) + '.ndjson.gz';
         let lines = null;
         try { lines = await readArchiveDay(rel, url => req(url, () => WX.getBuffer(url, { timeoutMs: TIMEOUT_MS.iem }))); }
         catch (e) { archiveErr.push(d + ' (' + clip(String(e.message || e).replace(/^https?:\/\/\S+: /, ''), 60) + ')'); }
-        const dayRows = lines ? archiveHubRows(lines, HUBS).filter(r => r.valid.slice(0, 10) === d) : [];
-        if (archiveCovers(dayRows, d, d === today)) { rows.push(...dayRows); fromArchive.push(d); } else fromIem.push(d);
+        const dayRows = lines ? archiveHubRows(lines, HUBS).filter(r => r.valid.slice(0, 10) === d) : [];   // the world hubs are not in the archive
+        if (archiveCovers(dayRows, d, d === today)) { rows.push(...dayRows); fromArchive.push(d);
+          // the archive holds the world hubs once its airport list is the world list: such a day needs no IEM request for them
+          if (archiveCovers(dayRows.filter(r => worldIcao.has(r.station)), d, d === today)) worldFromArchive.push(d);
+        } else fromIem.push(d);
       }
       if (fromIem.length) {
         const list = archiveAirports();
         if (!list.length) throw new Error('tools/wx-archive/airports.json missing: IEM is never asked with the hub list');
         const iem = iemHubRows(csvObjects(await text(iemMetarUrl(fromIem[0], fromIem[fromIem.length - 1], list), TIMEOUT_MS.iem)), HUBS);
         rows.push(...iem.filter(r => fromIem.indexOf(String(r.valid).slice(0, 10)) >= 0));
+      }
+      // The hubs of the world overview: always from IEM, asked with the neutral world list in two halves. A failure
+      // leaves those hubs without observed weather and says so; the regional hubs are not touched.
+      const wh = worldHubs(HUBS);
+      if (wh.length) {
+        const halves = worldAirportHalves();
+        if (!halves.length) notes.push('World hubs: tools/wx-archive/airports-world.json missing, no observed weather for the ' + wh.length + ' hubs of the world overview');
+        else try {
+          const wd = days.filter(d => worldFromArchive.indexOf(d) < 0);
+          if (wd.length) {
+            const keep = rows.filter(r => !(worldIcao.has(r.station) && wd.indexOf(String(r.valid).slice(0, 10)) >= 0));   // a day read from IEM is not counted twice
+            rows.length = 0; rows.push(...keep);
+            for (const part of halves) rows.push(...iemHubRows(csvObjects(await text(iemMetarUrl(wd[0], wd[wd.length - 1], part), TIMEOUT_MS.iem)), wh).filter(r => wd.indexOf(String(r.valid).slice(0, 10)) >= 0));
+          }
+        } catch (e) { notes.push('World hubs: the IEM archive did not answer (' + clip(String(e.message || e), 80) + '), no observed weather for the hubs of the world overview'); }
       }
       src.days = { archive: fromArchive, iem: fromIem };
       if (!rows.length) throw new Error('no hub METAR in the archive or the IEM answer');
@@ -1490,6 +1522,30 @@ function pirepLine(p) {
 }
 
 // "NORTH AMERICA … / MIDDLE EAST …": an area's SIGMETs (overlapping the regions above), top FIRs, silent FIRs.
+// The world overview (14 Dec 2026, stage 1): every SIGMET of the samples on one 2° grid, 58S–74N from 170W eastwards round the
+// globe. A map layer only: no regional figures, no FIR lists, no digest line. The counts are all SIGMETs of the day by hazard.
+const WORLD_SIGMET_GRID = { res: 2, lat0: -58, lon0: -170, nlat: 66, nlon: 180 };
+function worldCounts(samples) {
+  const c = {}, keys = new Set();
+  COUNT_HAZARDS.forEach(hz => { c[hz] = 0; });
+  (samples || []).forEach(sm => (sm.list || []).forEach(rec => {
+    const raw = rec && rec.rawSigmet;
+    if (!raw || isCancel(raw)) return;
+    const hz = hazardOf(rec), k = sigmetKey(raw);
+    if (!GRID_HAZARDS.includes(hz) || keys.has(k)) return;
+    keys.add(k); c[hz] = (c[hz] || 0) + 1;
+  }));
+  return c;
+}
+function worldSigmet(samples, window) {
+  const out = sigmetGrid(samples, WORLD_SIGMET_GRID), byDay = {};
+  daysOf(window.from, window.to).forEach(d => { byDay[d] = []; });
+  (samples || []).forEach(sm => { const d = String(sm.time).slice(0, 10); if (byDay[d]) byDay[d].push(sm); });
+  out.days = Object.keys(byDay).sort().map(date => ({ date, samples: byDay[date].length, hazards: sigmetGrid(byDay[date], WORLD_SIGMET_GRID).hazards, counts: { world: worldCounts(byDay[date]) } }));
+  out.box = { name: 'World', s: -58, n: 74, w: -170, e: 190 };
+  out.sources = ['AWC international SIGMETs, 3-hourly samples'];
+  return out;
+}
 function areaSigmetLine(a, R) {
   if (!R) return null;
   const tops = Object.keys(R.hazards || {}).sort((x, y) => (HAZARD_ORDER.indexOf(x) + 1 || 99) - (HAZARD_ORDER.indexOf(y) + 1 || 99)).slice(0, 3)
@@ -1530,6 +1586,12 @@ function meHubLine(hb) {
 }
 
 function digest(s) {
+  // the hubs of the world overview are for the map only: the text keeps the regional hubs (as fetch-wxoutlook.js)
+  if (s && s.hubs && Array.isArray(s.hubs.stations) && s.hubs.stations.some(x => x.area === 'world')) {
+    const wc = new Set(s.hubs.stations.filter(x => x.area === 'world').map(x => x.code));
+    s = Object.assign({}, s, { hubs: Object.assign({}, s.hubs, { stations: s.hubs.stations.filter(x => !wc.has(x.code)), notable: (s.hubs.notable || []).filter(n => !wc.has(n.code)),
+      missing: (s.hubs.missing || []).filter(m => !wc.has(typeof m === 'string' ? m : m && m.code)) }) });
+  }
   const L = [], w = s.window || {};
   L.push("WEATHER REVIEW — what the reporting week's weather was (" + w.from + '–' + w.to + '), events not forecasts');
   const sg = s.sigmets;
@@ -1651,7 +1713,7 @@ module.exports = { NAT_FIRS, CENTRAL_FIRS, HUBS, HUB_T, REGION_NAMES, PAGES, SIG
                    firLabel, volcanoName, cycloneName, aggregateSigmets, iemMetarUrl, wxFlags, aggregateMetars, iemSigmetUrl, oceanicHazard,
                    archiveAirports, iemHubRows, decodeMetar, archiveHubRows, archiveCovers, readArchiveDay,
                    aggregateIemSigmets, parseSpcCsv, summarizeSpc, dayRanges, digest,
-                   AREA_FIRS, AREA_SIGMET_GRID, COUNT_HAZARDS, FIR_ALIAS, GFS_BOX, hazardOf, ringTouches, areasOf, areaCounts, areaSigmet, parseIemKml, iemConvective,
+                   worldAirportHalves, worldHubs, AREA_FIRS, AREA_SIGMET_GRID, WORLD_SIGMET_GRID, worldCounts, worldSigmet, COUNT_HAZARDS, FIR_ALIAS, GFS_BOX, hazardOf, ringTouches, areasOf, areaCounts, areaSigmet, parseIemKml, iemConvective,
                    withConvective, iemPirepUrl, iemSev, iemPirepRows, naPirepBlock, NA_PIREP_BOXES, spcPoints, wxCodes, dustHaze, addAreaLayers,
                    readIemUs, readSpcDays, naConvectiveGrid,
                    areaSigmetLine, naPirepLine, meHubLine, fetchWxReview, cli, fetchUsObserved, US_ONLY_NOTE,

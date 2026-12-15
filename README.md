@@ -31,7 +31,7 @@ GitHub Actions, 04:30, 10:30, 16:30 and 22:30 UTC, a backup slot 71 min after ea
 - `main` holds the code: `relay.js`, the fetchers and decoders in `scripts/` (Node 20, no
   dependencies), `config.json`, `privacy-check.js` and the workflow `.github/workflows/wx-relay.yml`.
 - `data` holds `latest.json` and `cache/lightning-<week>.json`, `cache/mrms-<week>.json`, `cache/gfs.json`,
-  `cache/faa.json`, `cache/sigwx.json`, `cache/contrails.json`. Every run replaces the branch with a single new commit, so the repository does not grow
+  `cache/faa.json`, `cache/sigwx.json`, `cache/surface.json`, `cache/contrails.json`. Every run replaces the branch with a single new commit, so the repository does not grow
   and the URL always points at the newest file. The caches hold what earlier runs already read: the
   lightning frames and radar hours of the current ISO week (reduced to 0.5° cells), the reduced GFS analyses
   of the last days, and per FAA advisory (keyed by day and advisory number) the cause, period and airport
@@ -66,7 +66,7 @@ GitHub Actions, 04:30, 10:30, 16:30 and 22:30 UTC, a backup slot 71 min after ea
 | `parts.gefscat` | ensemble CAT probability, days 3–7: the share of the 31 GEFS members whose Ellrod index shows CAT potential |
 | `parts.dust` | dust optical depth classes from GEFS-Aerosols, 5 days |
 | `parts.nat` | today's North Atlantic track message: `{ fetchedAt, page, sets }`, one set per direction with its tracks (route, entry, latitude at 30/40/50W), TMI, split and remarks |
-| `parts.since` | the observed weather of the current ISO week, Monday 00Z to the run: `{ window {from, to, asOf, week}, wxreview, lightning, mrms, nat, gfs, faa, sigwx, contrails }` (each null when it failed; `nat`, `gfs`, `faa`, `sigwx` and `contrails` have a window of their own, see below) |
+| `parts.since` | the observed weather of the current ISO week, Monday 00Z to the run: `{ window {from, to, asOf, week}, wxreview, lightning, mrms, nat, gfs, faa, sigwx, surface, contrails }` (each null when it failed; `nat`, `gfs`, `faa`, `sigwx` and `contrails` have a window of their own, see below) |
 | `parts.since.wxreview` | US convective SIGMETs (counts, and a 1° grid over North America of how often a cell lay inside one at the 3-hourly sample moments) and SPC storm reports (per day and as points). Nothing else: no international SIGMETs, no pilot reports, no airport observations |
 | `parts.since.lightning` | EUMETSAT MTG Lightning Imager: per day and 0.5° cell the hours whose sampled frame (one 5-minute frame per hour) showed lightning, Europe/North Atlantic and the Middle East |
 | `parts.since.mrms` | NOAA MRMS: per day and 0.5° cell the hours with radar reflectivity ≥ 40 dBZ, and the day's radar-estimated hail, US |
@@ -74,6 +74,7 @@ GitHub Actions, 04:30, 10:30, 16:30 and 22:30 UTC, a backup slot 71 min after ea
 | `parts.since.gfs` | GFS 00Z analyses of every day of its window: jet at 300, 250 and 200 hPa (FL300/340/390), tropopause, max-wind and freezing level, three map frames |
 | `parts.since.faa` | FAA Command Center weather restrictions per day and ARTCC; airports with weather programs as positions (no codes, no names) |
 | `parts.since.sigwx` | SIGWX of every day of its window at 12Z: the official WAFS chart and the model-derived picture from the GFS 12Z analysis |
+| `parts.since.surface` | surface weather of every day of its window, valid 12Z, from the GFS 06Z run +6 h: `grid` (2°), `frzGrid` (4°) and `days[]` with `p {lines[], centres[]}` (isobars every 4 hPa as flat `[lat*10, lon*10, …]`, highs and lows), `vis`, `gust`, `snow` (RLE classes per cell) and `frz` (RLE, FL = v*10); for North America also `fr[]`, the fronts of the NOAA Weather Prediction Center analysis nearest 12Z (`t` C cold, W warm, S stationary, O occluded, T trough). A model field, not an observation; the fronts are an official analysis. Cache `cache/surface.json`. Added 2026-12-15, schema unchanged |
 | `parts.since.contrails` | the contrail classes of every day of its window from the GFS 12Z analysis, the same cells, levels and classes as `parts.contrails` |
 | `status.<part>` | `{ ok, error?, seconds, requests, megabytes, hosts }`; the since sub-parts as `status["since.lightning"]` etc., with `cache { reused, fetched }` |
 | `attribution` | the credit lines below; show them with the data |
@@ -219,4 +220,4 @@ advisories issued since the last run and at most one new GFS analysis. Without a
 days on 12 Oct 2026: 115 requests and 18 MB (the OurAirports file is 12.7 MB and is read only when an airport
 with a weather program is not placed yet). The contrail parts (2026-10-21) read the GFS 0.5° temperature and
 humidity fields of three levels: about 4 files for the week ahead (+0 to +72 h) and, with the cache, at most one
-new 12Z analysis per run (about 1 MB a file). Whole-run time limit: 2735 s, under the job's 60 min.
+new 12Z analysis per run (about 1 MB a file). Whole-run time limit: 2885 s, under the job's 60 min.
